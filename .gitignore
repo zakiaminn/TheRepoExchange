@@ -5,7 +5,6 @@
 .env.production.local
 node_modules/
 jspm_packages/
-package-lock.json (Optional, some prefer to keep this)
 __pycache__/
 *.py[cod]
 *$py.class
