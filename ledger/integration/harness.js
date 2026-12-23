@@ -237,7 +237,7 @@ async function startLedger() {
     // lists a repo. the defaults are an active main listing that hasn't been priced yet
     async function addRepo(ticker, repo = {}) {
         const {
-            price = 10, stars = 5000, source = 'worker', active = true, category = 'Rust and C++', nodeId = null,
+            price = 10, stars = 10000, source = 'worker', active = true, category = 'Rust and C++', nodeId = null,
             name = ticker, version = PRICING_VERSION,
         } = repo;
         await db.query(

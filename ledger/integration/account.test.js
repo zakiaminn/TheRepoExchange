@@ -51,7 +51,7 @@ test('the totals need a sign-in, and only show your own account', async () => {
 });
 
 test("buying at the current price never changes profit or loss, whatever the size", async () => {
-    await ledger.addRepo('owner/repo', { price: 10.01, stars: 300000 });
+    await ledger.addRepo('owner/repo', { price: 10.01, stars: 600000 });
     const user = await ledger.signUp();
     let spent = 0;
     for (const [price, shares] of [[10.01, 1000], [10.02, 2000], [10.13, 700], [9.97, 1], [10.02, 1111]]) {

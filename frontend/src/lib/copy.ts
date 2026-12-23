@@ -3,7 +3,7 @@
 import { DEMO_DAYS, DEMO_LISTINGS } from "./demo";
 import { count, plural, usd } from "./format";
 import { DAY_WEIGHT, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT } from "./pricing";
-import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
+import { JUST_ADDED_DAYS, LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
 
 export const BRAND = {
   ticker: "TRX",
@@ -26,7 +26,7 @@ export const MECHANICS: ReadonlyArray<{ term: string; value: string }> = [
   { term: "Settlement", value: "Immediate. T+0." },
   { term: "Opening capital", value: "$100,000.00, credited once, non-renewable." },
   { term: "Order types", value: "Market only. Slippage is checked at the ledger and rejected, not absorbed." },
-  { term: "Buying limits", value: `${usd(LIMIT_PER_STAR)} per star in each repository. Those under ${count(SMALL_REPO_STARS)} stars share one ${usd(SMALL_REPO_LIMIT)} limit. It applies to what you hold, at cost, and to what you buy in any ${LIMIT_DAYS} days. Selling has no limit.` },
+  { term: "Buying limits", value: `${usd(LIMIT_PER_STAR)} per star in each repository. Those under ${count(SMALL_REPO_STARS)} stars, and ones people added in the last ${JUST_ADDED_DAYS} days, share one ${usd(SMALL_REPO_LIMIT)} limit. It applies to what you hold, at cost, and to what you buy in any ${LIMIT_DAYS} days. Selling has no limit.` },
   { term: "Hours", value: "Continuous. The exchange does not close." },
   { term: "Data source", value: "The GitHub REST API, read once an hour." },
   { term: "Custody", value: "None. Positions are entries in a ledger, not assets." },
@@ -293,7 +293,7 @@ export const ORDER = {
   noPosition: "No position to close.",
   repriced: (price: string) => `The price changed to ${price} after this page last loaded it.`,
   // the buying limit, and which half of it an order goes over
-  limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
+  limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars, and ones people added in the last ${JUST_ADDED_DAYS} days, share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
   limitOwn: `The limit is ${usd(LIMIT_PER_STAR)} per star. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
   overLimit: (limit: string, room: string) => `Over the ${limit} limit. This order can be up to ${room}.`,
   overHolding: (held: string, limit: string, room: string) =>

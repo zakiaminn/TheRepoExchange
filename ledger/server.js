@@ -256,13 +256,19 @@ function checkSlippage(price, expectedPrice) {
     }
 }
 
+// whether a listing was added by someone and has less than a week of readings
+const justAddedSql = (table) => `(${table}.source = 'user' AND NOT EXISTS (
+    SELECT 1 FROM price_history h WHERE h.ticker = ${table}.ticker AND h.stars IS NOT NULL
+    AND h.created_at <= now() - interval '${limits.JUST_ADDED_DAYS} days'))`;
+const JUST_ADDED = `${justAddedSql('repositories')} AS just_added`;
+
 // what an account has already put into the repos that share a buying limit with this one: the
-// cost of the shares it holds, and what it spent in the last week. a small repo shares its
-// limit with every other small one, on the main listings or not. a larger one only shares it
-// with a second listing of the same github repo
-async function limitUsage(db, userId, { ticker, stars }) {
-    const [sharing, key] = limits.isSmall(stars)
-        ? ['COALESCE(r.raw_stars, 0) < $2', limits.SMALL_REPO_STARS]
+// cost of the shares it holds, and what it spent in the last week. a small or just added repo
+// shares its limit with all the others, on the main listings or not. a larger one only shares
+// it with a second listing of the same github repo
+async function limitUsage(db, userId, { ticker, stars, justAdded }) {
+    const [sharing, key] = limits.isSmall(stars) || justAdded
+        ? [`(COALESCE(r.raw_stars, 0) < $2 OR ${justAddedSql('r')})`, limits.SMALL_REPO_STARS]
         : ['(r.ticker = $2 OR r.github_node_id = (SELECT github_node_id FROM repositories WHERE ticker = $2))', ticker];
     const res = await db.query(
         `SELECT
@@ -282,7 +288,7 @@ async function limitUsage(db, userId, { ticker, stars }) {
 // the user's row so two trades can't race each other, and updates three tables. every purchase
 // goes through this. returns the fill
 async function buyShares(client, userId, { ticker, shares, expectedPrice }) {
-    const stock = await findRepoToTrade(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
+    const stock = await findRepoToTrade(client, ticker, `ticker, current_price, raw_stars, source, is_active, ${JUST_ADDED}`);
     if (!stock || stock.is_active !== true) throw new TradeError("Not listed.", 404);
     const price = Number(stock.current_price);
     checkSlippage(price, expectedPrice);
@@ -305,8 +311,9 @@ async function buyShares(client, userId, { ticker, shares, expectedPrice }) {
 
     // and that it's within the buying limit. the row lock is already held, so orders
     // sent at the same moment count each other
-    const usage = await limitUsage(client, userId, { ticker: trueTicker, stars: stock.raw_stars });
-    const allowed = limits.checkBuy({ ticker: trueTicker, stars: stock.raw_stars, cost: totalCost, ...usage });
+    const repo = { ticker: trueTicker, stars: stock.raw_stars, justAdded: stock.just_added };
+    const usage = await limitUsage(client, userId, repo);
+    const allowed = limits.checkBuy({ ...repo, cost: totalCost, ...usage });
     if (!allowed.ok) throw new TradeError(allowed.error);
 
     await client.query('UPDATE users SET cash_balance = cash_balance - $1 WHERE id = $2', [totalCost, userId]);
@@ -361,10 +368,11 @@ app.get('/api/limits/:owner/:repo', authGate, verifyAuth, readLimiter, async (re
         return res.status(400).json({ error: "Invalid repository format." });
     }
     try {
-        const repo = await findRepo(pool, ticker, 'ticker, raw_stars');
-        if (!repo) throw new TradeError("Not listed.", 404);
-        const usage = await limitUsage(pool, req.user.id, { ticker: repo.ticker, stars: repo.raw_stars });
-        res.json({ ticker: repo.ticker, ...limits.quote({ stars: repo.raw_stars, ...usage }) });
+        const found = await findRepo(pool, ticker, `ticker, raw_stars, ${JUST_ADDED}`);
+        if (!found) throw new TradeError("Not listed.", 404);
+        const repo = { ticker: found.ticker, stars: found.raw_stars, justAdded: found.just_added };
+        const usage = await limitUsage(pool, req.user.id, repo);
+        res.json({ ticker: repo.ticker, ...limits.quote({ ...repo, ...usage }) });
     } catch (error) {
         sendError(res, error, 'Limit quote failed');
     }

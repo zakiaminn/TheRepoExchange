@@ -48,7 +48,7 @@ export type AccountResponse = {
 };
 
 // /api/limits/:owner/:repo: the account's buying limit for a repo in dollars, and how much of
-// it is used. `shared` means it covers every small repo together
+// it is used. `shared` means it covers every small or just added repo together
 export type LimitResponse = {
   ticker: string;
   limit: number;

@@ -31,7 +31,7 @@ check('it opens with the largest repo of each category, up to four', () => {
 
 check('it spends up to $10,000 on each and leaves half the buying limit', () => {
     assert.strictEqual(demo.startingShares({ price: 1352.91, stars: 200329 }), 7);
-    assert.strictEqual(demo.startingShares({ price: 100, stars: 20000 }), 20);
+    assert.strictEqual(demo.startingShares({ price: 100, stars: 20000 }), 10);
     assert.strictEqual(demo.startingShares({ price: 10001, stars: 200000 }), 0);
     for (const stars of [5000, 12345, 41171, 508539]) {
         const cost = demo.startingShares({ price: 7.77, stars }) * 7.77;

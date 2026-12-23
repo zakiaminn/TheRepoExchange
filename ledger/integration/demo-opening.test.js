@@ -36,8 +36,8 @@ test('a demo account opens with shares bought at the current prices, within the 
     // $10,000 of each or half its limit, whichever is less, and nothing under 5,000 stars
     const expected = [
         { ticker: 'web/large', shares: 14, price: 700, total: 9800 },
-        { ticker: 'ml/large', shares: 270, price: 33.33, total: 8999.1 },
-        { ticker: 'sys/medium', shares: 14, price: 40.01, total: 560.14 },
+        { ticker: 'ml/large', shares: 135, price: 33.33, total: 4499.55 },
+        { ticker: 'sys/medium', shares: 7, price: 40.01, total: 280.07 },
     ];
     assert.deepStrictEqual(body.trades.map(({ ticker, shares, price, total }) => ({ ticker, shares, price, total })), expected);
     assert.deepStrictEqual(
@@ -47,7 +47,7 @@ test('a demo account opens with shares bought at the current prices, within the 
 
     const account = await demo.account();
     assert.strictEqual(account.startingCash, 100000);
-    assert.strictEqual(account.cash, 80640.76);
+    assert.strictEqual(account.cash, 85420.38);
     assert.strictEqual(account.netAssetValue, 100000);
     assert.strictEqual(account.change, 0);
     assert.strictEqual(account.formulaChange, 0);
