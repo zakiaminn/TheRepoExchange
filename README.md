@@ -36,7 +36,7 @@ price = max(1.00, (gross - issue drag) × recency)
 
 Recency is 1.00 until 30 days after the last push, then falls in a straight line to 0.70 at a year. Prices round to the cent.
 
-Open PRs and issues are log-scaled so they can't dominate the price. A repo with 5,000 open PRs gets about $8.50 from them, so spamming a repo with PRs or issues barely moves its price.
+Open PRs and issues are log-scaled so they can't dominate a large repo's price: 5,000 open PRs add about $8.50. That's still several times the price of a small repo, which is why there are [buying limits](#buying-limits).
 
 Worked example: 10,000 stars, 500 forks, 300 watchers, 20 open PRs, 10 open issues, pushed recently.
 
@@ -45,6 +45,19 @@ Worked example: 10,000 stars, 500 forks, 300 watchers, 20 open PRs, 10 open issu
 ```
 
 The formula is in [ledger/pricing.js](ledger/pricing.js), [data-engine/pricing.py](data-engine/pricing.py) and [frontend/src/lib/pricing.ts](frontend/src/lib/pricing.ts). All three are tested against the same cases in [pricing/fixtures.json](pricing/fixtures.json).
+
+## Buying limits
+
+A repo's owner controls its open issues and PRs, so they can move its price. On an empty repo, closing 20 issues and opening 50 PRs takes the price from $2.00 to $8.93. Without a limit, buying before that change and selling after it would multiply a whole balance by about 4.5, and it could be repeated every hour. The same change adds 26% to a repo with 10,000 stars and 300 watchers, and 5% to one with 50,000 stars and 1,500 watchers.
+
+So the ledger limits how much of a repo an account can buy, by its star count:
+
+- **5,000 stars or more:** $0.20 per star in each repo. That's $2,000 at 10,000 stars and $20,000 at 100,000.
+- **Under 5,000 stars:** $200 across all of them together. Anyone can create any number of small repos, so a limit on each one wouldn't hold.
+
+The limit covers what you hold, at what you paid for it, and separately what you buy in any 7 days. The first stops a position being built up slowly, and the second stops the same money going round every hour. It's in dollars, so a bigger balance doesn't raise it. Selling has no limit.
+
+The order ticket shows what's left before you buy. The rule is in [ledger/limits.js](ledger/limits.js), and [the integration tests](ledger/integration/limits.test.js) play out the trick above and the ways around the limit.
 
 ## Calls
 
@@ -103,7 +116,7 @@ When you're signed in, the listings page asks the ledger for prices every five s
 
 #### Trades are checked on the server
 
-The client's price is never trusted. The ledger re-reads the price, rejects the order if it moved more than 1% since you opened the ticket, and fills it in one transaction. That transaction locks your account row before the holding, so two orders can't spend the same cash, and it retries if Postgres aborts it to break a deadlock. The response carries the price you actually got.
+The client's price is never trusted. The ledger re-reads the price, rejects the order if it moved more than 1% since you opened the ticket, and fills it in one transaction. That transaction locks your account row before the holding, so two orders can't spend the same cash or the same buying limit, and it retries if Postgres aborts it to break a deadlock. The response carries the price you actually got.
 
 #### Settling calls
 
@@ -120,7 +133,8 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 ## Known issues
 
 - A few repos are listed twice, under an old name and the current one (facebook/react and react/react). The listings page matches them on GitHub's node id and hides one, but both are still priced and each has its own page.
-- Owners can still nudge their own repo's price by opening PRs or issues on it. Log scaling keeps that to a few dollars, which matters most on small repos.
+- Owners can still move their own repo's price and earn from it, up to the [buying limits](#buying-limits). Closing 20 issues and opening 50 PRs earns up to about $700 a week across all repos under 5,000 stars, or about $1,070 with ones that haven't been pushed to in a year. On a larger repo it's up to about $1,060 a week, worked out from the main listings in December 2026, and an owner with several can do it on each. Going from 1,000 open issues to 1,000 open PRs earns up to about $1,000 a week on the small ones and about $3,460 on a larger one. None of it compounds.
+- A push to a repo that's been quiet for a year raises its price by 43%, whatever its size, and the buying limit is all that bounds it. On vuejs/vue, last pushed to over two years ago, that would earn someone with push access about $18,000. It works once, because a repo takes a year to lose that much again.
 - Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash.
 - Calls use even money. The target floor comes from recent growth, so a repo that suddenly takes off can still beat it.
 - Listing pages are rendered in the browser and marked noindex, so search engines don't list them.
@@ -220,12 +234,12 @@ Two more parts of sign-in need setting up in Supabase. The Google button needs t
 These need no database. The Python ones need the packages in `data-engine/requirements.txt`.
 
 ```
-cd ledger && npm test               # call rules, plus the fixtures in the Node and TypeScript pricers (Node 24)
+cd ledger && npm test               # call rules and buying limits, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
 python3 data-engine/test_worker.py  # blocked, renamed and ageing repos
 ```
 
-The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
+The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, buying limits, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
 
 ```
 docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17

@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_NAME } from "@/lib/site";
+import { count, usd } from "@/lib/format";
+import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "@/lib/limits";
 
 export const metadata: Metadata = {
   title: "FAQ",
@@ -59,6 +61,19 @@ const FAQ: Group[] = [
       {
         q: "Why did a price move?",
         a: "Because the underlying public activity moved. New stars, forks, pull requests, or issues, or a fresh push, change the inputs, and the mark is recomputed from them. Nothing is set by hand.",
+      },
+    ],
+  },
+  {
+    group: "Buying limits",
+    items: [
+      {
+        q: "How much of a repository can I buy?",
+        a: `Up to ${usd(LIMIT_PER_STAR)} per star, so ${usd(100000 * LIMIT_PER_STAR)} of a repository with 100,000 stars. Repositories under ${count(SMALL_REPO_STARS)} stars share one limit of ${usd(SMALL_REPO_LIMIT)}. The limit covers what you hold, at what you paid for it, and separately what you buy in any ${LIMIT_DAYS} days. The order ticket shows how much is left. Selling has no limit.`,
+      },
+      {
+        q: "Can an owner move their own repository's price?",
+        a: `Yes. An owner can open and close issues and pull requests, and small repositories move the most: closing 20 issues and opening 50 pull requests takes an empty one from $2.00 to $8.93. The buying limits are there so that this can't earn much. That change earns about $700 a week at most across every repository under ${count(SMALL_REPO_STARS)} stars, or about $1,070 if they haven't been pushed to in a year.`,
       },
     ],
   },
