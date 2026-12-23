@@ -3,8 +3,9 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Drawer } from "vaul";
 import { Minus, Plus } from "lucide-react";
-import { usd, count } from "@/lib/format";
+import { usd, count, plural } from "@/lib/format";
 import { ORDER, LABELS, SECTIONS } from "@/lib/copy";
+import { useBuyLimit } from "@/lib/useBuyLimit";
 
 export type TicketTrade = {
   action: "BUY" | "SELL";
@@ -72,6 +73,18 @@ export function ConfirmTradeModal({
   const total = quantity * price;
   const remaining = balance !== null ? balance - total : null;
 
+  // the ledger checks the limit again when the order arrives
+  const limit = useBuyLimit(trade?.action === "BUY" ? trade.ticker : null);
+  const overLimit = () => {
+    const cents = (n: number) => Math.round(n * 100);
+    if (!limit || cents(total) <= cents(limit.left)) return null;
+    const room = plural(Math.floor(cents(limit.left) / cents(price)), "share");
+    if (limit.held === 0 && limit.bought === 0) return ORDER.overLimit(usd(limit.limit), room);
+    return limit.held >= limit.bought
+      ? ORDER.overHolding(usd(limit.held), usd(limit.limit), room)
+      : ORDER.overBuying(usd(limit.bought), usd(limit.limit), room);
+  };
+
   // what's stopping this order, if anything, shown as a message under the total
   const blocker =
     !Number.isFinite(quantity) || quantity < 1
@@ -80,7 +93,9 @@ export function ConfirmTradeModal({
         ? ORDER.insufficient
         : !isBuy && quantity > ownedShares
           ? `Position is ${count(ownedShares)} ${LABELS.shares}.`
-          : null;
+          : isBuy
+            ? overLimit()
+            : null;
 
   const canSubmit = open && !blocker && !processing;
   const message = blocker ?? notice;
@@ -137,7 +152,7 @@ export function ConfirmTradeModal({
           </div>
 
           <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
-            <div className="overflow-y-auto px-5 pt-2">
+            <div className="overflow-y-auto px-5 pt-2 pb-4">
               {row("Listing", t?.ticker ?? "")}
               {row(LABELS.mark, <span className="figure">{usd(price)}</span>)}
 
@@ -191,6 +206,28 @@ export function ConfirmTradeModal({
                       {usd(remaining)}
                     </span>
                   </div>
+                )}
+                {isBuy && (
+                  <>
+                    <div className="mt-2 flex items-baseline justify-between gap-4">
+                      <span className="label">{LABELS.limitLeft}</span>
+                      <span className="text-[12px] text-ink-2">
+                        {limit ? (
+                          <>
+                            <span className="figure">{usd(limit.left)}</span> of{" "}
+                            <span className="figure">{usd(limit.limit)}</span>
+                          </>
+                        ) : (
+                          "-"
+                        )}
+                      </span>
+                    </div>
+                    {limit && (
+                      <p className="mt-3 text-[12px] leading-relaxed text-ink-3">
+                        {limit.shared ? ORDER.limitShared : ORDER.limitOwn}
+                      </p>
+                    )}
+                  </>
                 )}
                 {!isBuy && (
                   <div className="mt-2 flex items-baseline justify-between gap-4">

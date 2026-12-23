@@ -1,5 +1,8 @@
 // all the user-facing strings in one place
 
+import { count, usd } from "./format";
+import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
+
 export const BRAND = {
   ticker: "TRX",
   name: "The Repo Exchange",
@@ -21,6 +24,7 @@ export const MECHANICS: ReadonlyArray<{ term: string; value: string }> = [
   { term: "Settlement", value: "Immediate. T+0." },
   { term: "Opening capital", value: "$100,000.00, credited once, non-renewable." },
   { term: "Order types", value: "Market only. Slippage is checked at the ledger and rejected, not absorbed." },
+  { term: "Buying limits", value: `${usd(LIMIT_PER_STAR)} per star in each repository. Those under ${count(SMALL_REPO_STARS)} stars share one ${usd(SMALL_REPO_LIMIT)} limit. It applies to what you hold, at cost, and to what you buy in any ${LIMIT_DAYS} days. Selling has no limit.` },
   { term: "Hours", value: "Continuous. The exchange does not close." },
   { term: "Data source", value: "The GitHub REST API, read once an hour." },
   { term: "Custody", value: "None. Positions are entries in a ledger, not assets." },
@@ -225,6 +229,14 @@ export const ORDER = {
   rejected: (reason: string) => `Rejected. ${reason}`,
   insufficient: "Insufficient purchasing power.",
   noPosition: "No position to close.",
+  // the buying limit, and which half of it an order goes over
+  limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
+  limitOwn: `The limit is ${usd(LIMIT_PER_STAR)} per star. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
+  overLimit: (limit: string, room: string) => `Over the ${limit} limit. This order can be up to ${room}.`,
+  overHolding: (held: string, limit: string, room: string) =>
+    `Over the ${limit} holding limit. You hold ${held} at cost, so this order can be up to ${room}.`,
+  overBuying: (bought: string, limit: string, room: string) =>
+    `Over the ${limit} limit for ${LIMIT_DAYS} days. You've bought ${bought} in that time, so this order can be up to ${room}.`,
 } as const;
 
 export const AUTH = {
@@ -307,6 +319,7 @@ export const LABELS = {
   mark: "Mark",
   position: "Position",
   quantity: "Quantity",
+  limitLeft: "Limit left",
   estimated: "Estimated cost",
   proceeds: "Estimated proceeds",
   total: "Total",

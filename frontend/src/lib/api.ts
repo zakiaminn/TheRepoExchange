@@ -24,6 +24,17 @@ export type HoldingRow = {
 // /api/portfolio/:id
 export type PortfolioResponse = { portfolio?: HoldingRow[] };
 
+// /api/limits/:owner/:repo: the account's buying limit for a repo in dollars, and how much of
+// it is used. `shared` means it covers every small repo together
+export type LimitResponse = {
+  ticker: string;
+  limit: number;
+  shared: boolean;
+  held: number;
+  bought: number;
+  left: number;
+};
+
 // /api/history/:owner/:repo: the last price of each day under the current formula
 export type HistoryPoint = { time: string; value: number; adjusted?: boolean };
 export type HistoryResponse = {
