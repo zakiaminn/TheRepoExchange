@@ -1,7 +1,7 @@
 // rules for repo calls. a call is a prediction that a repo reaches a star target by a
 // deadline, settled even-money from the simulated wallet: a correct call returns 2x the stake,
-// a wrong one loses it. the target has to clear the repo's recent growth projected to the
-// deadline, so a call is a bet on beating the trend. no db, no network
+// a wrong one loses it. the lowest target follows the repo's recent growth and the length of the
+// call, and a call at it wins about three times in ten. no db, no network
 
 const MIN_STAKE = 1.0;
 const MAX_STAKE = 10000.0;                          // per call
@@ -11,40 +11,47 @@ const MIN_HORIZON_MS = 24 * 60 * 60 * 1000;         // deadline at least 1 day o
 const MAX_HORIZON_MS = 365 * 24 * 60 * 60 * 1000;   // and at most 1 year out
 const MAX_READING_AGE_MS = 2 * 60 * 60 * 1000;      // the star count has to be this fresh
 const MIN_HISTORY_MS = 24 * 60 * 60 * 1000;         // star history needed before calls open
-const SETTLE_GRACE_MS = 6 * 60 * 60 * 1000;         // hours of pricing settlement waits for a reading
+const SETTLE_GRACE_HOURS = 6;                       // hours of pricing settlement waits for a reading
 const PAYOUT_MULTIPLIER = 2;                        // even-money: a win returns 2x stake
 const DAY_MS = 24 * 60 * 60 * 1000;
+const SURGE_MS = 6 * 60 * 60 * 1000;                // the last few hours count towards the pace too,
+const SURGE_WEIGHT = 0.6;                           // at this share of theirs
+const MIN_GROWTH = 10;                              // stars the lowest target asks for at least
+const SHORT_SHARE = 0.9;                            // share of the projected growth a short call needs,
+const FULL_SHARE_DAYS = 45;                         // rising to all of it at this length
 
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const money = (n) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-// stars gained per day, from a repo's star readings ({ at: ms, stars }, oldest first). takes
-// the faster of the last day's growth and the growth across the whole window, so a repo that
-// just started trending is judged on its new pace. null until the readings span a full day
+// stars gained per day, from a repo's star readings ({ at: ms, stars }, oldest first). takes the
+// fastest of the pace across the whole window, the last day's, and 60% of the last six hours',
+// so a repo that just started trending is judged on its new pace. null until the readings span
+// a full day
 function starVelocity(readings) {
     const rs = (readings || []).filter((r) => Number.isFinite(r.at) && Number.isFinite(r.stars));
     if (rs.length < 2) return null;
     const latest = rs[rs.length - 1];
-    const first = rs[0];
-    if (latest.at - first.at < MIN_HISTORY_MS) return null;
+    if (latest.at - rs[0].at < MIN_HISTORY_MS) return null;
 
-    const rate = (from) => (latest.stars - from.stars) / ((latest.at - from.at) / DAY_MS);
-    // the newest reading that's at least a day older than the latest one
-    let dayAgo = first;
-    for (const r of rs) {
-        if (r.at <= latest.at - MIN_HISTORY_MS) dayAgo = r;
-        else break;
-    }
-    return Math.max(0, rate(first), rate(dayAgo));
+    // the pace since the newest reading that's at least `ms` older than the latest one
+    const paceOver = (ms) => {
+        const from = rs.findLast((r) => r.at <= latest.at - ms);
+        return (latest.stars - from.stars) / ((latest.at - from.at) / DAY_MS);
+    };
+    return Math.max(0, paceOver(latest.at - rs[0].at), paceOver(DAY_MS), SURGE_WEIGHT * paceOver(SURGE_MS));
 }
 
-// the lowest target a call can have: today's stars, plus the recent pace projected to the
-// deadline, plus 1% (at least 10 stars) on top
+// the lowest target a call can have. it projects the recent pace to the deadline, slowing down
+// as the gain gets large next to the stars the repo has now, and asks for 90% of that on a short
+// call, rising to all of it at 45 days. it's always at least 10 stars above today's count
 function minTarget({ currentStars, velocityPerDay, horizonMs }) {
-    const projected = Math.ceil(Math.max(0, velocityPerDay) * Math.max(0, horizonMs) / DAY_MS);
-    const margin = Math.max(10, Math.ceil(currentStars * 0.01));
-    return currentStars + projected + margin;
+    const days = Math.max(0, horizonMs) / DAY_MS;
+    const growth = currentStars > 0
+        ? currentStars * Math.log1p((Math.max(0, velocityPerDay) * days) / currentStars)
+        : 0;
+    const share = SHORT_SHARE + (1 - SHORT_SHARE) * Math.min(1, days / FULL_SHARE_DAYS);
+    return currentStars + Math.max(MIN_GROWTH, Math.ceil(growth * share));
 }
 
 // whether a repo can take calls right now. returns { ok: true } or { ok: false, error }
@@ -100,18 +107,16 @@ function validateOpen({ stake, targetStars, currentStars, velocityPerDay = 0, de
 }
 
 // picks the star count a due call is judged on. the first reading at or after the deadline
-// wins. if the worker has priced other listings for the whole grace period since then and this
-// repo still has no reading (it went private or was deleted), it falls back to the last reading
-// on record, so hiding a repo can't turn a loss into a refund. `pricedFromMs` and
-// `pricedUntilMs` are the worker's first pricing after the deadline and its latest one. time
-// when the worker isn't running doesn't count. returns { stars }, 'wait', or 'void' when
+// wins. if this repo still has no reading after the worker has priced the main listings in six
+// separate hours since then (it went private or was deleted), it falls back to the last reading
+// on record, so hiding a repo can't turn a loss into a refund. `pricedHours` only counts hours
+// the worker ran in, so an outage never adds to it. returns { stars }, 'wait', or 'void' when
 // there's no data
-function resolveStars({ readingAfter, pricedFromMs, pricedUntilMs, lastKnownStars }) {
+function resolveStars({ readingAfter, pricedHours, lastKnownStars }) {
     if (readingAfter && Number.isFinite(Number(readingAfter.stars))) {
         return { stars: Number(readingAfter.stars) };
     }
-    if (pricedFromMs == null || pricedUntilMs == null) return 'wait';
-    if (pricedUntilMs - pricedFromMs < SETTLE_GRACE_MS) return 'wait';
+    if (!(pricedHours >= SETTLE_GRACE_HOURS)) return 'wait';
     if (lastKnownStars != null && Number.isFinite(Number(lastKnownStars))) {
         return { stars: Number(lastKnownStars) };
     }
@@ -138,5 +143,5 @@ function voidRefund({ stake }) {
 module.exports = {
     starVelocity, minTarget, eligibility, validateOpen, resolveStars, settle, voidRefund,
     MIN_STAKE, MAX_STAKE, MAX_OPEN_STAKE, MIN_CALL_STARS, MIN_HORIZON_MS, MAX_HORIZON_MS,
-    MAX_READING_AGE_MS, MIN_HISTORY_MS, SETTLE_GRACE_MS, PAYOUT_MULTIPLIER,
+    MAX_READING_AGE_MS, MIN_HISTORY_MS, SETTLE_GRACE_HOURS, PAYOUT_MULTIPLIER,
 };

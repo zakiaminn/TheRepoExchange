@@ -267,7 +267,7 @@ export default function CallsPage() {
                     className="field"
                     value={repo}
                     onChange={(e) => setRepo(e.target.value)}
-                    placeholder="oven-sh/bun"
+                    placeholder={CALLS.repoExample}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -290,7 +290,7 @@ export default function CallsPage() {
                     step={1}
                     value={target}
                     onChange={(e) => setTarget(e.target.value)}
-                    placeholder={floor !== null ? String(floor) : "80000"}
+                    placeholder={floor !== null ? String(floor) : CALLS.targetExample}
                   />
                 </Field>
 

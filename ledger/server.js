@@ -584,23 +584,22 @@ function secretMatches(given, expected) {
     return crypto.timingSafeEqual(a, b);
 }
 
-// the worker's first pricing of the main listings at or after a deadline, and its latest one,
-// in ms. `from` is null when nothing has been priced since. it walks the (ticker, created_at)
-// index once per listing
-async function pricingSince(db, deadline) {
+// how many separate hours since a deadline the worker priced the main listings in. an hour
+// counts once at least half of the active ones have a star reading from it, so a pass that
+// stopped early doesn't
+async function pricedHoursSince(db, deadline) {
     const res = await db.query(
-        `SELECT min(s.created_at) AS from_at, max(r.priced_at) AS until_at
-         FROM repositories r
-         LEFT JOIN LATERAL (
-            SELECT created_at FROM price_history ph
-            WHERE ph.ticker = r.ticker AND ph.stars IS NOT NULL AND ph.created_at >= $1
-            ORDER BY created_at ASC LIMIT 1
-         ) s ON TRUE
-         WHERE r.source = 'worker'`,
+        `SELECT count(*)::int AS hours FROM (
+            SELECT date_trunc('hour', ph.created_at)
+            FROM price_history ph JOIN repositories r ON r.ticker = ph.ticker
+            WHERE r.source = 'worker' AND ph.stars IS NOT NULL AND ph.created_at >= $1
+            GROUP BY 1
+            HAVING count(DISTINCT ph.ticker) * 2 >=
+                (SELECT count(*) FROM repositories WHERE source = 'worker' AND is_active)
+         ) priced`,
         [deadline]
     );
-    const ms = (t) => (t ? new Date(t).getTime() : null);
-    return { from: ms(res.rows[0].from_at), until: ms(res.rows[0].until_at) };
+    return res.rows[0].hours;
 }
 
 // settles open calls past their deadline. each call is judged on the first star reading at
@@ -642,13 +641,9 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
                          ) AS stars`,
                         [row.ticker]
                     );
-                    const priced = after.rows[0]
-                        ? { from: null, until: null }
-                        : await pricingSince(client, row.deadline);
                     const resolved = calls.resolveStars({
                         readingAfter: after.rows[0] || null,
-                        pricedFromMs: priced.from,
-                        pricedUntilMs: priced.until,
+                        pricedHours: after.rows[0] ? 0 : await pricedHoursSince(client, row.deadline),
                         lastKnownStars: last.rows[0].stars,
                     });
 

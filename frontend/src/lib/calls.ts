@@ -1,10 +1,17 @@
-// the lowest target a call can have: today's stars, plus the recent pace projected to the
-// deadline, plus 1% (at least 10 stars). the same rule as minTarget in ledger/calls.js,
-// which checks it again when the call is opened
+const DAY_MS = 86400000;
+const MIN_GROWTH = 10; // stars above today's count, at least
+const SHORT_SHARE = 0.9; // share of the projected growth a short call needs
+const FULL_SHARE_DAYS = 45; // the length at which it needs all of it
+
+// the lowest target a call can have: the recent pace projected to the deadline, slowing down as
+// the gain gets large next to the stars the repo has now. the same rule as minTarget in
+// ledger/calls.js, which checks it again when the call is opened
 export function minTarget(currentStars: number, velocityPerDay: number, horizonMs: number): number {
-  const projected = Math.ceil((Math.max(0, velocityPerDay) * Math.max(0, horizonMs)) / 86400000);
-  const margin = Math.max(10, Math.ceil(currentStars * 0.01));
-  return currentStars + projected + margin;
+  const days = Math.max(0, horizonMs) / DAY_MS;
+  const growth =
+    currentStars > 0 ? currentStars * Math.log1p((Math.max(0, velocityPerDay) * days) / currentStars) : 0;
+  const share = SHORT_SHARE + (1 - SHORT_SHARE) * Math.min(1, days / FULL_SHARE_DAYS);
+  return currentStars + Math.max(MIN_GROWTH, Math.ceil(growth * share));
 }
 
 // a yyyy-mm-dd date in the viewer's own timezone, `days` from now

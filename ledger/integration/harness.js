@@ -68,9 +68,10 @@ async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL
     };
 }
 
-// runs every file in migrations/ in order
-async function migrate(db) {
-    for (const file of fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
+// runs the files in migrations/ in order, or only those whose number `pick` accepts
+async function migrate(db, pick = () => true) {
+    const files = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql') && pick(parseInt(f, 10)));
+    for (const file of files.sort()) {
         try {
             await db.query(fs.readFileSync(path.join(MIGRATIONS, file), 'utf8'));
         } catch (error) {
@@ -176,12 +177,12 @@ async function startLedger() {
     }
 
     // creates an account the way a sign-up does, through the trigger on auth.users. `cash`
-    // replaces the starting balance
+    // replaces the $100,000 it starts with
     async function signUp({ cash } = {}) {
         const id = randomUUID();
         tokens.add(id);
         await db.query('INSERT INTO auth.users (id, email) VALUES ($1, $2)', [id, `${id}@example.test`]);
-        if (cash !== undefined) await db.query('UPDATE users SET cash_balance = $2 WHERE id = $1', [id, cash]);
+        if (cash !== undefined) await db.query('UPDATE users SET cash_balance = $2, starting_cash = $2 WHERE id = $1', [id, cash]);
 
         const get = (route) => request('GET', route, { token: id });
         const post = (route, body) => request('POST', route, { token: id, body });

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const {
     starVelocity, minTarget, eligibility, validateOpen, resolveStars, settle, voidRefund,
-    PAYOUT_MULTIPLIER, SETTLE_GRACE_MS,
+    PAYOUT_MULTIPLIER, SETTLE_GRACE_HOURS,
 } = require('./calls');
 
 const NOW = Date.parse('2026-09-10T00:00:00Z');
@@ -33,16 +33,47 @@ check('velocity takes the faster of the last day and the whole window', () => {
     ];
     assert.strictEqual(starVelocity(readings), 2000);
 });
+check('velocity follows a jump in the last six hours, at 60% of its pace', () => {
+    const readings = [
+        { at: NOW - 3 * day, stars: 10000 },
+        { at: NOW - 1 * day, stars: 10100 },
+        { at: NOW - 6 * hour, stars: 10130 },
+        { at: NOW - 5 * hour, stars: 10131 },
+        { at: NOW, stars: 10630 },
+    ];
+    // 500 stars in six hours is 2,000 a day
+    assert.strictEqual(starVelocity(readings), 1200);
+});
 check('shrinking star counts give zero, not a negative pace', () => {
     assert.strictEqual(starVelocity([{ at: NOW - 2 * day, stars: 500 }, { at: NOW, stars: 480 }]), 0);
 });
 
 // minTarget
-check('min target is current + projected growth + 1%', () => {
-    assert.strictEqual(minTarget({ currentStars: 50000, velocityPerDay: 100, horizonMs: 30 * day }), 50000 + 3000 + 500);
+const target = (currentStars, velocityPerDay, days) => minTarget({ currentStars, velocityPerDay, horizonMs: days * day });
+check('a short call needs about 90% of the projected growth, and a 45 day one all of it', () => {
+    // react's size and pace, where slowing down barely matters
+    assert.strictEqual(target(245000, 40, 2), 245000 + 73);
+    assert.strictEqual(target(245000, 40, 45), 245000 + 1794);
 });
-check('min target margin is at least 10 stars', () => {
-    assert.strictEqual(minTarget({ currentStars: 200, velocityPerDay: 0, horizonMs: 2 * day }), 210);
+check('the lowest target is at least 10 stars away', () => {
+    assert.strictEqual(target(5000, 0, 2), 5010);
+    assert.strictEqual(target(5000, 3, 1), 5010);
+    assert.strictEqual(target(5000, 0, 365), 5010);
+});
+check('growth slows down as it gets large next to the repo', () => {
+    // 1,000 a day for 30 days on 10,000 stars is 30,000 projected, and ln(4) of 10,000 slowed down
+    assert.strictEqual(target(10000, 1000, 30), 10000 + Math.ceil(10000 * Math.log(4) * (0.9 + 0.1 * 30 / 45)));
+    assert.strictEqual(target(0, 1000, 30), 10);
+});
+check('a longer call or a faster pace never lowers the target', () => {
+    for (const stars of [1000, 20000, 250000]) {
+        for (const pace of [0, 2, 50, 3000]) {
+            for (let days = 1; days < 365; days += 7) {
+                assert.ok(target(stars, pace, days + 7) >= target(stars, pace, days));
+                assert.ok(target(stars, pace + 1, days) >= target(stars, pace, days));
+            }
+        }
+    }
 });
 
 // eligibility
@@ -69,19 +100,18 @@ check('a repo without a day of star history is not eligible', () => {
 // validateOpen
 const base = { stake: 250, currentStars: 75000, velocityPerDay: 0, deadlineMs: NOW + 30 * day, now: NOW };
 check('accepts a call at the min target', () => {
-    const r = validateOpen({ ...base, targetStars: 75750 });
-    assert.deepStrictEqual(r, { ok: true, stake: 250, targetStars: 75750, minTarget: 75750 });
+    const r = validateOpen({ ...base, targetStars: 75010 });
+    assert.deepStrictEqual(r, { ok: true, stake: 250, targetStars: 75010, minTarget: 75010 });
 });
 check('rejects a target already met or one star away', () => {
     assert.strictEqual(validateOpen({ ...base, targetStars: 75000 }).ok, false);
     assert.strictEqual(validateOpen({ ...base, targetStars: 75001 }).ok, false);
 });
-check('rejects a target below the projected trend', () => {
-    // 2,000 stars a day for 30 days puts the floor at 75,000 + 60,000 + 750
-    const r = validateOpen({ ...base, velocityPerDay: 2000, targetStars: 130000 });
-    assert.strictEqual(r.ok, false);
-    assert.match(r.error, /135,750/);
-    assert.strictEqual(validateOpen({ ...base, velocityPerDay: 2000, targetStars: 135750 }).ok, true);
+check('rejects a target under the projected growth, and names the lowest one', () => {
+    // 100 stars a day for 30 days is 3,000, slowed down to 2,942, and 96.7% of that is 2,844
+    const r = validateOpen({ ...base, velocityPerDay: 100, targetStars: 77843 });
+    assert.deepStrictEqual(r, { ok: false, error: 'Target must be at least 77,844 stars for that deadline.' });
+    assert.strictEqual(validateOpen({ ...base, velocityPerDay: 100, targetStars: 77844 }).ok, true);
 });
 check('rounds the stake to the cent', () => {
     const r = validateOpen({ ...base, stake: 10.005, targetStars: 80000 });
@@ -110,22 +140,23 @@ check('rejects a deadline too soon or too far out', () => {
 
 // resolveStars
 check('uses the first reading after the deadline', () => {
-    assert.deepStrictEqual(resolveStars({ readingAfter: { stars: 81000 }, pricedFromMs: NOW, pricedUntilMs: NOW, lastKnownStars: 90000 }), { stars: 81000 });
+    assert.deepStrictEqual(resolveStars({ readingAfter: { stars: 81000 }, pricedHours: 0, lastKnownStars: 90000 }), { stars: 81000 });
 });
-check('waits for a reading during the grace period', () => {
-    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS - 1, lastKnownStars: 79000 }), 'wait');
+check('waits for a reading until pricing has run in six hours since the deadline', () => {
+    assert.strictEqual(SETTLE_GRACE_HOURS, 6);
+    for (const pricedHours of [0, 1, 5]) {
+        assert.strictEqual(resolveStars({ readingAfter: null, pricedHours, lastKnownStars: 79000 }), 'wait');
+        assert.strictEqual(resolveStars({ readingAfter: null, pricedHours, lastKnownStars: null }), 'wait');
+    }
 });
-check('waits when nothing has been priced since the deadline, however long ago it was', () => {
-    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: null, pricedUntilMs: NOW - 28 * day, lastKnownStars: 79000 }), 'wait');
-    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: null, pricedUntilMs: null, lastKnownStars: null }), 'wait');
+check('waits when the hours of pricing are unknown', () => {
+    assert.strictEqual(resolveStars({ readingAfter: null, lastKnownStars: 79000 }), 'wait');
 });
-check('falls back to the last known count after the grace period, so a hidden repo is still judged', () => {
-    const priced = { pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS };
-    assert.deepStrictEqual(resolveStars({ readingAfter: null, ...priced, lastKnownStars: 79000 }), { stars: 79000 });
+check('then falls back to the last known count, so a hidden repo is still judged', () => {
+    assert.deepStrictEqual(resolveStars({ readingAfter: null, pricedHours: 6, lastKnownStars: 79000 }), { stars: 79000 });
 });
 check('voids only when there is no star data at all', () => {
-    const priced = { pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS };
-    assert.strictEqual(resolveStars({ readingAfter: null, ...priced, lastKnownStars: null }), 'void');
+    assert.strictEqual(resolveStars({ readingAfter: null, pricedHours: 6, lastKnownStars: null }), 'void');
 });
 
 // settle
@@ -156,7 +187,9 @@ check('a void refunds exactly the stake', () => {
     check('the frontend min target matches the ledger', () => {
         const cases = [
             [50000, 100, 30 * day], [200, 0, 2 * day], [75000, 2000, 30 * day],
-            [1234, 17.5, 3.5 * day], [999999, 0.2, 364 * day],
+            [1234, 17.5, 3.5 * day], [999999, 0.2, 364 * day], [245000, 41.7, 1.02 * day],
+            [1100, 5000, 7 * day], [60000, 33.3, 44.9 * day], [60000, 33.3, 45.1 * day],
+            [0, 10, day], [5000, -3, 9 * day], [5000, 20, -day],
         ];
         for (const [currentStars, velocityPerDay, horizonMs] of cases) {
             assert.strictEqual(

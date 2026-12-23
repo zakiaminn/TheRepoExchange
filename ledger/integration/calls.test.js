@@ -8,7 +8,7 @@ const ledger = useLedger();
 const NONE = { won: 0, lost: 0, void: 0, waiting: 0, failed: 0 };
 
 // lists a repo that can take calls: a day of star readings, the latest one from just now.
-// its star count is flat, so the lowest target is 1% above it
+// its star count is flat, so the lowest target is 10 stars above it
 async function addCallable(ticker, stars = 5000) {
     await ledger.addRepo(ticker, { stars });
     await ledger.priceRepo(ticker);
@@ -33,7 +33,7 @@ async function refused(user, ticker, call, message) {
 test('opening a call takes the stake', async () => {
     await addCallable('owner/repo');
     const user = await ledger.signUp({ cash: 1000 });
-    const res = await user.openCall('owner/repo', { target: 5050, stake: 250.5 });
+    const res = await user.openCall('owner/repo', { target: 5010, stake: 250.5 });
     assert.deepStrictEqual([res.status, res.body.success], [200, true]);
     assert.strictEqual(await user.cash(), '749.50');
 
@@ -41,7 +41,7 @@ test('opening a call takes the stake', async () => {
     assert.deepStrictEqual(rest, []);
     assert.deepStrictEqual(
         [call.ticker, call.status, call.stake, call.target_stars, call.opening_stars, call.payout],
-        ['owner/repo', 'open', '250.50', '5050', '5000', null]
+        ['owner/repo', 'open', '250.50', '5010', '5000', null]
     );
 });
 
@@ -51,13 +51,40 @@ test('a call is refused below the lowest target, over the stake limits, or witho
     const quote = (await user.get('/api/calls/quote/owner/repo')).body;
     assert.deepStrictEqual([quote.eligible, quote.currentStars, quote.velocityPerDay], [true, 5000, 0]);
 
-    await refused(user, 'owner/repo', { target: 5049, stake: 10 },
-        'Target must be at least 5,050 stars for that deadline.');
+    await refused(user, 'owner/repo', { target: 5009, stake: 10 },
+        'Target must be at least 5,010 stars for that deadline.');
     await refused(user, 'owner/repo', { target: 5100, stake: 10001 }, 'Stake must be between $1.00 and $10,000.00.');
     await refused(user, 'owner/repo', { target: 5100, stake: 10, hours: 23 }, 'Deadline must be at least 24 hours away.');
 
     const poor = await ledger.signUp({ cash: 9 });
     await refused(poor, 'owner/repo', { target: 5100, stake: 10 }, 'Insufficient purchasing power.');
+});
+
+test("the lowest target follows the repo's pace and the length of the call", async () => {
+    await ledger.addRepo('owner/fast', { stars: 49000 });
+    await ledger.priceRepo('owner/fast');
+    await ledger.elapse(48);
+    await ledger.priceRepo('owner/fast', { stars: 50000 });
+    const user = await ledger.signUp({ cash: 1000 });
+    const quote = (await user.get('/api/calls/quote/owner/fast')).body;
+    assert.strictEqual(Math.round(quote.velocityPerDay), 500);
+
+    // 500 a day projects to 990 stars in 2 days and 13,118 in 30, slowed down, and the call needs
+    // 90.4% and 96.7% of that
+    await refused(user, 'owner/fast', { target: 50800, stake: 10 },
+        'Target must be at least 50,896 stars for that deadline.');
+    assert.strictEqual((await user.openCall('owner/fast', { target: 50896, stake: 10 })).status, 200);
+    await refused(user, 'owner/fast', { target: 50896, stake: 10, hours: 30 * 24 },
+        'Target must be at least 62,681 stars for that deadline.');
+});
+
+test('a call opened under an earlier rule keeps its target', async () => {
+    await addCallable('owner/repo');
+    const user = await ledger.signUp({ cash: 100 });
+    await openAndExpire(user, 'owner/repo', { target: 5100 });
+    await ledger.db.query('UPDATE calls SET target_stars = 5001');
+    await ledger.priceRepo('owner/repo', { stars: 5001 });
+    assert.deepStrictEqual(await ledger.settle(), { ...NONE, won: 1 });
 });
 
 test('calls only open on active main listings with a recent star count', async () => {
@@ -191,6 +218,35 @@ test('settlement waits while pricing is down, then for a reading of the repo its
     assert.strictEqual(await user.cash(), '150.00');
 });
 
+test("an outage after a deadline doesn't count towards the six hours", async () => {
+    for (const ticker of ['owner/first', 'owner/second', 'owner/repo']) await addCallable(ticker);
+    const user = await ledger.signUp({ cash: 100 });
+    await openAndExpire(user, 'owner/repo');
+
+    // the worker prices one listing, stops for nine hours, then starts again from the first one
+    await ledger.priceRepo('owner/first');
+    await ledger.elapse(9);
+    await ledger.priceRepo('owner/first');
+    await ledger.priceRepo('owner/second');
+    assert.deepStrictEqual(await ledger.settle(), { ...NONE, waiting: 1 });
+    assert.strictEqual((await user.calls())[0].status, 'open');
+
+    await ledger.priceRepo('owner/repo', { stars: 5200 });
+    assert.deepStrictEqual(await ledger.settle(), { ...NONE, won: 1 });
+    assert.strictEqual((await user.calls())[0].resolved_stars, '5200');
+});
+
+test("passes that stop early don't count towards the six hours either", async () => {
+    for (const ticker of ['owner/first', 'owner/second', 'owner/repo']) await addCallable(ticker);
+    const user = await ledger.signUp({ cash: 100 });
+    await openAndExpire(user, 'owner/repo');
+    for (let hour = 0; hour < 10; hour++) {
+        await ledger.priceRepo('owner/first');
+        await ledger.elapse(1);
+    }
+    assert.deepStrictEqual(await ledger.settle(), { ...NONE, waiting: 1 });
+});
+
 test('a hidden repo is judged on its last count, only after six hours of pricing', async () => {
     await addCallable('owner/hidden');
     await addCallable('owner/other');
@@ -201,7 +257,6 @@ test('a hidden repo is judged on its last count, only after six hours of pricing
     await ledger.db.query("UPDATE repositories SET is_active = false WHERE ticker = 'owner/hidden'");
     await ledger.elapse(2);
 
-    await ledger.priceRepo('owner/other');
     for (let hour = 0; hour < 6; hour++) {
         assert.deepStrictEqual(await ledger.settle(), { ...NONE, waiting: 1 }, `${hour} hours of pricing`);
         await ledger.elapse(1);
@@ -221,9 +276,10 @@ test('a call on a repo with no star data left is voided and refunded', async () 
     await ledger.db.query("DELETE FROM repositories WHERE ticker = 'owner/gone'");
     await ledger.db.query("DELETE FROM price_history WHERE ticker = 'owner/gone'");
 
-    await ledger.priceRepo('owner/other');
-    await ledger.elapse(6);
-    await ledger.priceRepo('owner/other');
+    for (let hour = 0; hour < 6; hour++) {
+        await ledger.priceRepo('owner/other');
+        await ledger.elapse(1);
+    }
     assert.deepStrictEqual(await ledger.settle(), { ...NONE, void: 1 });
     assert.strictEqual(await user.cash(), '100.00');
 });
