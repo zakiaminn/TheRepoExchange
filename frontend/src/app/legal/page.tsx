@@ -17,7 +17,7 @@ const DOCS = [
   {
     href: "/legal/privacy",
     title: "Privacy Policy",
-    blurb: "What data we collect (an email and your simulated activity), why, who processes it, and the rights you have over it.",
+    blurb: "What data we collect (your simulated activity, and an email unless you use a demo account), why, who processes it, and the rights you have over it.",
   },
   {
     href: "/legal/disclaimer",

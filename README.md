@@ -10,7 +10,7 @@ TRX is a simulated market where GitHub repositories trade like stocks. Each pric
 
 ## How it works
 
-You sign up, get $100,000 of simulated cash, and buy and sell shares in repositories. A worker recalculates every price once an hour from the GitHub API. You can also open calls: stake cash on a repo reaching a star count by a date, settled against GitHub's count after the deadline.
+You sign up, get $100,000 of simulated cash, and buy and sell shares in repositories. To look around first, you can open a [demo account](#demo-accounts) without an email address. A worker recalculates every price once an hour from the GitHub API. You can also open calls: stake cash on a repo reaching a star count by a date, settled against GitHub's count after the deadline.
 
 I built it so every number can be checked. Each listing page shows its price worked out line by line from the public inputs, and the lines add up to the price you trade at.
 
@@ -115,7 +115,7 @@ Now each listing keeps GitHub's id for the repo it started with. A rename doesn'
 
 GitHub Actions can run a workflow on a cron schedule, but GitHub delays those runs when Actions is busy. Between 24 and 27 September the hourly pricing job ran 17 times in 58 hours, with a median gap of almost four hours. Calls need a star count under two hours old, so that kept them closed for most of each gap.
 
-A small Cloudflare Worker in [scheduler/](scheduler/) now keeps the schedule. On the hour it starts the pricing workflow through GitHub's API, at half past it starts call settlement, and every ten minutes it pings the ledger's health check.
+A small Cloudflare Worker in [scheduler/](scheduler/) now keeps the schedule. On the hour it starts the pricing workflow through GitHub's API, at half past it starts call settlement and the demo account clean-up, and every ten minutes it pings the ledger's health check.
 
 Pricing still stopped for 44 days, from 27 September to 10 November. The Worker's GitHub token wasn't allowed to start workflows, so GitHub refused every request, and the only record was in the Worker's own logs. A separate workflow on GitHub's own cron now checks the newest price every few hours and fails if it's more than three hours old, which sends an email. The listings page shows when prices were calculated, and says so when an update is late.
 
@@ -155,6 +155,16 @@ An hourly job settles calls past their deadline. It claims rows with `SKIP LOCKE
 
 Supabase handles sign-in. The browser never queries the database: every read and write goes through the ledger, which verifies the Supabase token and uses the user id inside it. Row level security is on for every table as a second layer.
 
+#### Demo accounts
+
+The order ticket and the portfolio need an account, so there's a button that opens one without an email address. It's a real account, a Supabase anonymous user with its own $100,000, and its orders go through the same checks as any other. It opens with shares in up to four listings: the one with the most stars in each section of the listings page, starting from the top. The ledger buys them at the current price with at most half of each buying limit, and they're in the trade log like any other order.
+
+With no email or password, nobody could sign in to it again. So signing out deletes it, after a warning, and an hourly job deletes the ones that are more than seven days old. That takes the account's trades and calls with it, and any repo it added that no other account has.
+
+Adding an email address keeps it. Supabase confirms the address and marks the same user as no longer anonymous, so its trades stay where they are. The clean-up locks that user before it deletes anything and only ever matches anonymous ones, so it can't take an account that's being confirmed at the same moment. [The tests](ledger/integration/demo-removal.test.js) run the two against each other.
+
+Anyone can press the button, so opening one goes through the same bot check as signing in, and Supabase limits how many one address can open in an hour. A demo account can add 3 repos to its listings instead of 20, and one address can add 10 a day from demo accounts, because the worker prices every added repo every hour. The site only shows the button while the ledger reports that Supabase allows anonymous sign-ins.
+
 ## Design
 
 Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabular figures and a real minus sign so columns line up. There's one accent colour, Sulfur (`#DCEC3A`), on a Chalk ground (`#FAFAF9`), and tables use hairline rules instead of cards.
@@ -168,6 +178,7 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 - Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash. A call on a repo that isn't growing can be won with 10 of them.
 - Calls use even money, and the floor doesn't fit every repo equally well. Repos gain fewer stars at weekends, so on the hourly counts, 1 to 3 day calls opened on a Sunday or Monday won about 60% of the time when the repo was growing steadily. Counting weekend days as less moved that to other days instead of fixing it. Slow repos are harder: under 10 stars a day, the 10 star minimum means a 1-day call at the floor won 9% of the time.
 - The floor uses the latest hourly count, so someone who sees a repo take off on GitHub can open a call before the floor catches up. In about 2% of 1-day calls the repo gained a fifth of what it needed within the next hour, and 63% of those would have won.
+- Nothing caps the total number of demo accounts, only how fast one address can open them. Someone with many addresses could open a lot, and each stays for up to seven days.
 - Listing pages are rendered in the browser and marked noindex, so search engines don't list them.
 
 ## Next
@@ -201,7 +212,7 @@ Each service reads its own file. Git ignores all three.
 | `ledger/.env` | `DATABASE_URL` | the connection string from step 1 |
 | | `SUPABASE_URL` | the project's URL |
 | | `SUPABASE_ANON_KEY` | the project's publishable (anon) key |
-| | `CRON_SECRET` | any long random string, sent by whatever settles calls |
+| | `CRON_SECRET` | any long random string, sent by whatever settles calls and removes old demo accounts |
 | | `GITHUB_TOKEN` | optional, raises GitHub's limit for repos people add |
 | | `CLIENT_ORIGIN` | optional, the sites allowed to call the ledger, separated by commas (default `http://localhost:3000`) |
 | `data-engine/.env` | `DATABASE_URL` | the same connection string |
@@ -210,7 +221,7 @@ Each service reads its own file. Git ignores all three.
 | | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | the project's publishable (anon) key |
 | | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` |
 | | `NEXT_PUBLIC_SITE_URL` | optional, the address used in page metadata |
-| | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | optional, turns on Cloudflare's bot check for sign-in |
+| | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | optional, turns on Cloudflare's bot check for sign-in and demo accounts |
 
 #### 3. Prices
 
@@ -241,6 +252,8 @@ To settle calls that are past their deadline, send it the secret from `ledger/.e
 curl -X POST http://localhost:8080/api/calls/settle -H "x-cron-secret: $CRON_SECRET"
 ```
 
+Posting to `/api/demo/cleanup` the same way deletes the demo accounts that are more than seven days old.
+
 #### 5. Frontend
 
 ```
@@ -251,7 +264,7 @@ npm run dev
 
 Open `http://localhost:3000` and create an account. Until you set up your own email provider, Supabase only sends confirmation emails to members of your Supabase organization, so sign up with that address, or turn off email confirmation in the project's sign-in settings.
 
-Two more parts of sign-in need setting up in Supabase. The Google button needs the Google provider, with `http://localhost:3000/**` in the allowed redirect URLs. Password resets need [frontend/emails/reset-password.html](frontend/emails/reset-password.html) as the reset email's template.
+Three more parts of sign-in need setting up in Supabase. The Google button needs the Google provider, with `http://localhost:3000/**` in the allowed redirect URLs. Password resets need [frontend/emails/reset-password.html](frontend/emails/reset-password.html) as the reset email's template. Demo accounts need [frontend/emails/change-email.html](frontend/emails/change-email.html) as the template for changing an email address, and then anonymous sign-ins turned on. The demo button stays hidden until they are.
 
 #### Hosting
 
@@ -265,12 +278,12 @@ Two more parts of sign-in need setting up in Supabase. The Google button needs t
 These need no database. The Python ones need the packages in `data-engine/requirements.txt`.
 
 ```
-cd ledger && npm test               # call rules, buying limits and account totals, plus the fixtures in the Node and TypeScript pricers (Node 24)
+cd ledger && npm test               # call rules, buying limits, account totals and demo accounts, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
 python3 data-engine/test_worker.py  # blocked, renamed, replaced and ageing repos
 ```
 
-The integration tests run the real ledger against a real Postgres, with local stand-ins for Supabase sign-in and GitHub. They cover trades, buying limits, account totals, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
+The integration tests run the real ledger against a real Postgres, with local stand-ins for Supabase sign-in and GitHub. They cover trades, buying limits, account totals, demo accounts, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
 
 ```
 docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17

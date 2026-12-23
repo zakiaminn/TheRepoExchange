@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEMO_DAYS } from "@/lib/demo";
 import { SITE_NAME, SITE_URL } from "@/lib/site";
 import { LEGAL } from "@/lib/legal";
 import { DocHeader, Clause, List, L } from "../parts";
@@ -70,7 +71,14 @@ export default function Terms() {
           if you believe your account has been accessed without your permission.
         </p>
         <p>
-          One account per person. We may refuse, suspend, or close an account at
+          A demo account needs no registration details. It is deleted when you
+          sign out of it, or {DEMO_DAYS} days after it was opened, unless you
+          add an email address to it and confirm it. We can&apos;t restore a demo
+          account once it has been deleted.
+        </p>
+        <p>
+          One account per person. A demo account doesn&apos;t count towards that
+          until you confirm an email address on it. We may refuse, suspend, or close an account at
           our discretion, including where we reasonably believe these terms have
           been broken.
         </p>

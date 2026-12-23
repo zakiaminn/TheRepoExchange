@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_NAME } from "@/lib/site";
+import { DEMO_ADDED, DEMO_DAYS, DEMO_LISTINGS } from "@/lib/demo";
 import { count, usd } from "@/lib/format";
 import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "@/lib/limits";
+import { demoOffered } from "@/lib/snapshot";
 
 export const metadata: Metadata = {
   title: "FAQ",
@@ -15,7 +17,8 @@ export const metadata: Metadata = {
 type QA = { q: string; a: string; more?: { href: string; label: string } };
 type Group = { group: string; items: QA[] };
 
-const FAQ: Group[] = [
+// the questions about demo accounts only show while they're on offer
+const questions = (demo: boolean): Group[] => [
   {
     group: "The basics",
     items: [
@@ -41,6 +44,18 @@ const FAQ: Group[] = [
         q: "How do I start?",
         a: "Open an account with an email address. It is credited with 100,000 dollars of simulated capital straight away. No deposit is required, and none can be accepted.",
       },
+      ...(demo
+        ? [
+            {
+              q: "Can I try it without signing up?",
+              a: `Yes. "Try a demo account" opens an account without an email address or password. It works like any other, except that it can only add ${DEMO_ADDED} repositories to its listings. It opens with shares in up to ${DEMO_LISTINGS} listings, bought at the prices then, and the rest of its 100,000 dollars in cash.`,
+            },
+            {
+              q: "What happens to a demo account?",
+              a: `It's deleted ${DEMO_DAYS} days after it opens, with its cash, shares, calls and trade history. Signing out deletes it straight away, because nobody could sign in to it again. To keep it, add an email address on its account page and confirm it. It's then a full account with everything still in it.`,
+            },
+          ]
+        : []),
       {
         q: "How much does it cost?",
         a: "Nothing. The service is free to use, and there is no payment step because there is no real money in the system.",
@@ -111,31 +126,33 @@ const FAQ: Group[] = [
       },
       {
         q: "What data do you collect about me?",
-        a: "Very little: the email you register with, an authentication credential you never share with us in plain text, and the simulated activity you generate. There is no real money, so we never collect payment details, and we do not sell your data.",
+        a: `Very little: the email you register with, an authentication credential you never share with us in plain text, and the simulated activity you generate. ${demo ? "A demo account has no email or credential. " : ""}There is no real money, so we never collect payment details, and we do not sell your data.`,
         more: { href: "/legal/privacy", label: "Read the privacy policy" },
       },
       {
         q: "Can I delete my account?",
-        a: "Yes. Contact us and we will delete your account and the data tied to it, subject to any records we are required to keep. The privacy policy explains your rights and how to exercise them.",
+        a: `Yes. Contact us and we will delete your account and the data tied to it, subject to any records we are required to keep. ${demo ? "A demo account is deleted when you sign out of it. " : ""}The privacy policy explains your rights and how to exercise them.`,
         more: { href: "/legal/privacy", label: "Read the privacy policy" },
       },
     ],
   },
 ];
 
-const ALL = FAQ.flatMap((g) => g.items);
-
-const faqJsonLd = {
+const faqJsonLd = (groups: Group[]) => ({
   "@context": "https://schema.org",
   "@type": "FAQPage",
-  mainEntity: ALL.map((item) => ({
+  mainEntity: groups.flatMap((g) => g.items).map((item) => ({
     "@type": "Question",
     name: item.q,
     acceptedAnswer: { "@type": "Answer", text: item.a },
   })),
-};
+});
 
-export default function FAQ_() {
+// rebuilt at most once a minute, to follow whether demo accounts are on offer
+export const revalidate = 60;
+
+export default async function FAQ_() {
+  const groups = questions(await demoOffered());
   return (
     <div className="flex-1">
       <main className="mx-auto w-full max-w-[52rem] px-5 py-10 sm:px-8 sm:py-14">
@@ -158,7 +175,7 @@ export default function FAQ_() {
           </p>
         </header>
 
-        {FAQ.map((g) => (
+        {groups.map((g) => (
           <section key={g.group} className="mt-12">
             <div className="mb-2 border-b border-rule pb-2">
               <span className="label label-ink">{g.group}</span>
@@ -200,7 +217,7 @@ export default function FAQ_() {
         {/* FAQPage structured data */}
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd) }}
+          dangerouslySetInnerHTML={{ __html: JSON.stringify(faqJsonLd(groups)) }}
         />
       </main>
     </div>

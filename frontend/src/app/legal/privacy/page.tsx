@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEMO_DAYS } from "@/lib/demo";
 import { SITE_NAME } from "@/lib/site";
 import { LEGAL } from "@/lib/legal";
 import { DocHeader, Clause, List, L } from "../parts";
@@ -23,7 +24,8 @@ export default function Privacy() {
         <p>
           TRX collects as little as it can. To use it you give us an email
           address and a password, and the service records the simulated activity
-          you generate. There is no real money on TRX, so we never collect
+          you generate. A demo account needs neither an email address nor a
+          password. There is no real money on TRX, so we never collect
           payment card, bank, or financial-account details. We do not sell your
           data, and we do not run third-party advertising trackers.
         </p>
@@ -34,6 +36,7 @@ export default function Privacy() {
         <List
           items={[
             "Account data: the email address you register with and an authentication credential (your password is salted and hashed by our authentication provider; we never see it in plain text).",
+            "Demo account data: a random ID and the time the account was opened. A demo account has no email address or password. If you add an email address to keep the account, that address is account data like any other.",
             "Activity data: the simulated orders, positions, balances, and \"calls\" you generate, stored against your account so your portfolio persists between sessions.",
             "Technical data: standard server and security logs such as IP address, browser and device type, and timestamps, generated automatically when you use the service.",
           ]}
@@ -66,7 +69,8 @@ export default function Privacy() {
         <p>
           We use cookies and browser storage that are necessary to run the
           service, chiefly to keep you signed in and to remember lightweight
-          preferences such as your theme. These are essential to the service and
+          preferences such as your theme. A demo account can only be reached
+          through the cookie in the browser it was opened in. These are essential to the service and
           are not used for advertising. If we ever add optional or analytics
           cookies, we will ask for consent where the law requires it and update
           this policy.
@@ -82,7 +86,8 @@ export default function Privacy() {
         <List
           items={[
             "our authentication and database provider (Supabase), which stores your account and activity data;",
-            "our hosting and delivery provider (Vercel), which serves the application and generates security logs.",
+            "our hosting and delivery provider (Vercel), which serves the application and generates security logs;",
+            "our bot-check provider (Cloudflare), which receives technical data about your browser and connection when you sign in, open an account or a demo account, or reset a password.",
           ]}
         />
         <p>
@@ -108,6 +113,13 @@ export default function Privacy() {
           record-keeping needs, after which we delete or anonymise it. Server
           logs are kept for a short period and then rotated out.
         </p>
+        <p>
+          A demo account is deleted with all of its activity data when you sign
+          out of it, or {DEMO_DAYS} days after it was opened. That deletion runs
+          once an hour, and waits for up to a day if a link to confirm an email
+          address has just been sent. A demo account with a confirmed email
+          address is a full account and isn&apos;t deleted this way.
+        </p>
       </Clause>
 
       <Clause title="Your rights">
@@ -121,6 +133,11 @@ export default function Privacy() {
           </a>
           . You also have the right to complain to your local data-protection
           authority.
+        </p>
+        <p>
+          A demo account has no email address on it, so we can&apos;t tell which
+          one is yours if you write to us. You can delete it yourself by signing
+          out of it.
         </p>
       </Clause>
 
