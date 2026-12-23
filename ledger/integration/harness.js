@@ -81,15 +81,20 @@ async function migrate(db, pick = () => true) {
     }
 }
 
-// answers supabase's "who is this token for" request for the users in `tokens`
-async function startAuth(tokens) {
-    const server = http.createServer((req, res) => {
+// answers supabase's "who is this token for" request for the users in `tokens`, from the
+// database like supabase does, and its public settings from `settings`
+async function startAuth(tokens, settings, db) {
+    const server = http.createServer(async (req, res) => {
+        const send = (status, body) => {
+            res.writeHead(status, { 'content-type': 'application/json' });
+            res.end(JSON.stringify(body));
+        };
+        if (req.url === '/auth/v1/settings') return send(200, settings);
         const id = (req.headers.authorization || '').replace('Bearer ', '');
-        const known = req.url === '/auth/v1/user' && tokens.has(id);
-        res.writeHead(known ? 200 : 403, { 'content-type': 'application/json' });
-        res.end(JSON.stringify(known
-            ? { id, aud: 'authenticated', role: 'authenticated', email: `${id}@example.test` }
-            : { code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' }));
+        const user = req.url === '/auth/v1/user' && tokens.has(id)
+            && (await db.query('SELECT id, email, is_anonymous, created_at FROM auth.users WHERE id = $1', [id])).rows[0];
+        if (user) send(200, { ...user, aud: 'authenticated', role: 'authenticated' });
+        else send(403, { code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' });
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
     return server;
@@ -150,6 +155,7 @@ async function startLedger() {
     const database = await createDatabase();
     const { db } = database;
     const tokens = new Set();
+    const settings = { external: { anonymous_users: true }, disable_signup: false };
     const github = new Map();
     let auth, githubApi, server;
 
@@ -167,7 +173,7 @@ async function startLedger() {
 
     try {
         await migrate(db);
-        auth = await startAuth(tokens);
+        auth = await startAuth(tokens, settings, db);
         githubApi = await startGitHub(github);
         server = await startServer(database.url, auth.address().port, githubApi.address().port);
     } catch (error) {
@@ -194,11 +200,14 @@ async function startLedger() {
     }
 
     // creates an account the way a sign-up does, through the trigger on auth.users. `cash`
-    // replaces the $100,000 it starts with
-    async function signUp({ cash } = {}) {
+    // replaces the $100,000 it starts with, and a `demo` account has no email
+    async function signUp({ cash, demo = false } = {}) {
         const id = randomUUID();
         tokens.add(id);
-        await db.query('INSERT INTO auth.users (id, email) VALUES ($1, $2)', [id, `${id}@example.test`]);
+        await db.query(
+            'INSERT INTO auth.users (id, email, is_anonymous) VALUES ($1, $2, $3)',
+            [id, demo ? null : `${id}@example.test`, demo]
+        );
         if (cash !== undefined) await db.query('UPDATE users SET cash_balance = $2, starting_cash = $2 WHERE id = $1', [id, cash]);
 
         const get = (route) => request('GET', route, { token: id });
@@ -268,11 +277,19 @@ async function startLedger() {
             UPDATE calls SET created_at = created_at - interval '1 hour' * ${Number(hours)},
                              deadline = deadline - interval '1 hour' * ${Number(hours)};
             UPDATE transactions SET created_at = created_at - interval '1 hour' * ${Number(hours)};
+            UPDATE auth.users SET created_at = created_at - interval '1 hour' * ${Number(hours)},
+                                  email_change_sent_at = email_change_sent_at - interval '1 hour' * ${Number(hours)};
         `);
     }
 
-    const settle = async (secret = CRON_SECRET) =>
-        (await request('POST', '/api/calls/settle', { headers: { 'x-cron-secret': secret } })).body;
+    // what supabase does when someone in a demo account confirms an email address
+    const confirmEmail = (user, on = db) =>
+        on.query('UPDATE auth.users SET is_anonymous = false, email = $2 WHERE id = $1', [user.id, `${user.id}@example.test`]);
+
+    const scheduled = (route) => async (secret = CRON_SECRET) =>
+        (await request('POST', route, { headers: { 'x-cron-secret': secret } })).body;
+    const settle = scheduled('/api/calls/settle');
+    const removeDemos = scheduled('/api/demo/cleanup');
 
     // the board once the ledger's five second cache has run out
     async function discovery() {
@@ -324,8 +341,8 @@ async function startLedger() {
     };
 
     return {
-        db, request, signUp, addRepo, onGitHub, priceRepo, elapse, settle, discovery,
-        waiting, lockAccount, atOnce, reset, stop,
+        db, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo, elapse, settle,
+        removeDemos, discovery, waiting, lockAccount, atOnce, reset, stop,
     };
 }
 

@@ -9,7 +9,13 @@ DO $$ BEGIN CREATE ROLE authenticated NOLOGIN;
 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
 
 CREATE SCHEMA IF NOT EXISTS auth;
-CREATE TABLE IF NOT EXISTS auth.users (id uuid PRIMARY KEY, email text);
+CREATE TABLE IF NOT EXISTS auth.users (
+    id                   uuid PRIMARY KEY,
+    email                text,
+    is_anonymous         boolean NOT NULL DEFAULT false,
+    created_at           timestamptz DEFAULT now(),
+    email_change_sent_at timestamptz
+);
 
 -- the signed-in user's id, which supabase puts in this setting for each request
 CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$

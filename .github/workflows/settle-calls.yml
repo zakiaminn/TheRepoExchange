@@ -1,8 +1,9 @@
 name: TRX Call Settlement
 
-# hits the ledger's POST /api/calls/settle to settle calls past their deadline. the
-# cloudflare worker in scheduler/ starts it at :30 each hour, away from ingestion. it only
-# touches open calls, so a double run doesn't pay out twice. the response is just counts
+# the ledger's hourly jobs: POST /api/calls/settle settles calls past their deadline, then
+# POST /api/demo/cleanup deletes demo accounts older than seven days. the cloudflare worker in
+# scheduler/ starts it at :30 each hour, away from ingestion. settlement only touches open
+# calls, so a double run doesn't pay out twice. the responses are just counts
 
 on:
   workflow_dispatch:
@@ -25,6 +26,17 @@ jobs:
         run: |
           curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 \
             -X POST https://trx-ledger.onrender.com/api/calls/settle \
+            -H "x-cron-secret: $CRON_SECRET" \
+            -H "content-type: application/json" \
+            -w $'\nHTTP %{http_code}\n'
+
+      - name: Remove expired demo accounts
+        if: ${{ !cancelled() }}
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 \
+            -X POST https://trx-ledger.onrender.com/api/demo/cleanup \
             -H "x-cron-secret: $CRON_SECRET" \
             -H "content-type: application/json" \
             -w $'\nHTTP %{http_code}\n'

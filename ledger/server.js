@@ -78,6 +78,7 @@ const ADJUSTED_VERSION = `${PRICING_VERSION}-adjusted`;
 const calls = require('./calls');
 const limits = require('./limits');
 const { totals } = require('./account');
+const demo = require('./demo');
 
 const MAX_USER_LISTINGS = 20;
 
@@ -99,7 +100,8 @@ function userKey(req) {
     return req.user ? `user:${req.user.id}` : clientKey(req);
 }
 
-function limiter(limit, message, keyGenerator = clientKey) {
+// a limit per minute unless `options` says otherwise
+function limiter(limit, message, keyGenerator = clientKey, options = {}) {
     return rateLimit({
         windowMs: 60 * 1000,
         limit,
@@ -107,6 +109,7 @@ function limiter(limit, message, keyGenerator = clientKey) {
         standardHeaders: true,
         legacyHeaders: false,
         keyGenerator,
+        ...options,
     });
 }
 
@@ -153,6 +156,13 @@ const tradeLimiter = limiter(30, "Too many orders in a minute. Wait a moment and
 const readLimiter = limiter(240, "Too many requests. Wait a moment and try again.", userKey);
 const publicLimiter = limiter(120, "Too many requests. Wait a moment and try again.");
 const settleLimiter = limiter(10, "Too many settlement requests.");
+const cleanupLimiter = limiter(10, "Too many clean-up requests.");
+// anyone can open another demo account, so what they add is limited per ip on top. the worker
+// prices every repo that's added, every hour
+const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account isn't limited this way.", clientKey, {
+    windowMs: 24 * 60 * 60 * 1000,
+    skip: (req) => !req.user.is_anonymous,
+});
 
 // the connection pool for postgres. ssl gets turned on for supabase connections since
 // they require it, rejectUnauthorized false because supabase's cert chain doesn't always
@@ -261,79 +271,77 @@ async function limitUsage(db, userId, { ticker, stars }) {
     return { held: Number(res.rows[0].held), bought: Number(res.rows[0].bought) };
 }
 
-// buys a stock. this is the big one, has to check the price hasn't moved too much,
-// lock the user's row so two trades can't race each other, and update three tables
-// in one transaction
+// buys shares, inside the caller's transaction. checks the price hasn't moved too much, locks
+// the user's row so two trades can't race each other, and updates three tables. every purchase
+// goes through this. returns the fill
+async function buyShares(client, userId, { ticker, shares, expectedPrice }) {
+    const stock = await findRepo(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
+    if (!stock || stock.is_active !== true) throw new TradeError("Not listed.", 404);
+    const price = Number(stock.current_price);
+    checkSlippage(price, expectedPrice);
+
+    const totalCost = Number((price * shares).toFixed(2));
+    // this ticker comes from the db so we know it's the right casing
+    const trueTicker = stock.ticker;
+
+    // lock the row so nobody else can mess with the balance mid-trade. without this
+    // two buy requests firing at the same time could both read the same balance and
+    // both succeed even if the user can only actually afford one of them. users get
+    // locked before portfolios here and in the sell route, so a buy and a sell
+    // racing on the same holding can't deadlock
+    const userRes = await client.query('SELECT cash_balance FROM users WHERE id = $1 FOR UPDATE', [userId]);
+    if (userRes.rows.length === 0) throw new TradeError("Account not found.", 404);
+    const cash = Number(userRes.rows[0].cash_balance);
+
+    // check the user can actually afford this
+    if (cash < totalCost) throw new TradeError("Insufficient purchasing power.");
+
+    // and that it's within the buying limit. the row lock is already held, so orders
+    // sent at the same moment count each other
+    const usage = await limitUsage(client, userId, { ticker: trueTicker, stars: stock.raw_stars });
+    const allowed = limits.checkBuy({ ticker: trueTicker, stars: stock.raw_stars, cost: totalCost, ...usage });
+    if (!allowed.ok) throw new TradeError(allowed.error);
+
+    await client.query('UPDATE users SET cash_balance = cash_balance - $1 WHERE id = $2', [totalCost, userId]);
+
+    // upsert. if they already own this stock, add to it and recalc the avg price as
+    // a weighted average: (old shares * old avg price + new shares * new price) /
+    // total shares, which gives the new blended cost basis. it's only rounded where
+    // it's shown, so shares * average_price stays what was paid
+    const portfolioQuery = `
+        INSERT INTO portfolios (user_id, ticker, shares, average_price)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (user_id, ticker)
+        DO UPDATE SET
+            shares = portfolios.shares + $3,
+            average_price = ((portfolios.shares * portfolios.average_price) + ($3 * $4)) / (portfolios.shares + $3);
+    `;
+    await client.query(portfolioQuery, [userId, trueTicker, shares, price]);
+
+    // append-only log of every trade ever made, mostly just for a paper trail
+    await client.query(
+        'INSERT INTO transactions (user_id, ticker, action, shares, execution_price) VALUES ($1, $2, $3, $4, $5)',
+        [userId, trueTicker, 'BUY', shares, price]
+    );
+
+    // buying a repo someone added puts it on your own listings too
+    if (stock.source === 'user') {
+        await client.query(
+            'INSERT INTO user_listings (user_id, ticker) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+            [userId, trueTicker]
+        );
+    }
+
+    return { ticker: trueTicker, price, total: totalCost };
+}
+
+// the buy route. the whole trade runs in one transaction, and retries itself if postgres
+// aborts it for a deadlock
 app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
-    const userId = req.user.id;
-
     try {
-        const { ticker, shares, expectedPrice } = readOrder(req.body);
-
-        // the whole trade runs in one transaction, and retries itself if postgres aborts
-        // it for a deadlock
-        const fill = await runInTransaction(async (client) => {
-            const stock = await findRepo(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
-            if (!stock || stock.is_active !== true) throw new TradeError("Not listed.", 404);
-            const price = Number(stock.current_price);
-            checkSlippage(price, expectedPrice);
-
-            const totalCost = Number((price * shares).toFixed(2));
-            // this ticker comes from the db so we know it's the right casing
-            const trueTicker = stock.ticker;
-
-            // lock the row so nobody else can mess with the balance mid-trade. without this
-            // two buy requests firing at the same time could both read the same balance and
-            // both succeed even if the user can only actually afford one of them. users get
-            // locked before portfolios here and in the sell route, so a buy and a sell
-            // racing on the same holding can't deadlock
-            const userRes = await client.query('SELECT cash_balance FROM users WHERE id = $1 FOR UPDATE', [userId]);
-            if (userRes.rows.length === 0) throw new TradeError("Account not found.", 404);
-            const cash = Number(userRes.rows[0].cash_balance);
-
-            // check the user can actually afford this
-            if (cash < totalCost) throw new TradeError("Insufficient purchasing power.");
-
-            // and that it's within the buying limit. the row lock is already held, so orders
-            // sent at the same moment count each other
-            const usage = await limitUsage(client, userId, { ticker: trueTicker, stars: stock.raw_stars });
-            const allowed = limits.checkBuy({ ticker: trueTicker, stars: stock.raw_stars, cost: totalCost, ...usage });
-            if (!allowed.ok) throw new TradeError(allowed.error);
-
-            await client.query('UPDATE users SET cash_balance = cash_balance - $1 WHERE id = $2', [totalCost, userId]);
-
-            // upsert. if they already own this stock, add to it and recalc the avg price as
-            // a weighted average: (old shares * old avg price + new shares * new price) /
-            // total shares, which gives the new blended cost basis. it's only rounded where
-            // it's shown, so shares * average_price stays what was paid
-            const portfolioQuery = `
-                INSERT INTO portfolios (user_id, ticker, shares, average_price)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (user_id, ticker)
-                DO UPDATE SET
-                    shares = portfolios.shares + $3,
-                    average_price = ((portfolios.shares * portfolios.average_price) + ($3 * $4)) / (portfolios.shares + $3);
-            `;
-            await client.query(portfolioQuery, [userId, trueTicker, shares, price]);
-
-            // append-only log of every trade ever made, mostly just for a paper trail
-            await client.query(
-                'INSERT INTO transactions (user_id, ticker, action, shares, execution_price) VALUES ($1, $2, $3, $4, $5)',
-                [userId, trueTicker, 'BUY', shares, price]
-            );
-
-            // buying a repo someone added puts it on your own listings too
-            if (stock.source === 'user') {
-                await client.query(
-                    'INSERT INTO user_listings (user_id, ticker) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-                    [userId, trueTicker]
-                );
-            }
-
-            return { ticker: trueTicker, price, total: totalCost };
-        });
-
-        res.json({ success: true, action: 'BUY', shares, ...fill });
+        const order = readOrder(req.body);
+        const fill = await runInTransaction((client) => buyShares(client, req.user.id, order));
+        res.json({ success: true, action: 'BUY', shares: order.shares, ...fill });
     } catch (error) {
         sendError(res, error, 'Buy transaction failed');
     }
@@ -879,9 +887,10 @@ async function fetchRepoMetrics(ticker) {
 // adds a repo to the signed-in user's own listings. a repo already on the main listings just
 // gets pointed at. a repo nobody has listed yet gets priced from github's numbers and seeded
 // with one history point. user listings show on that user's board only
-app.post('/api/listings', authGate, verifyAuth, tradeLimiter, async (req, res) => {
+app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter, async (req, res) => {
     const { ticker } = req.body || {};
     const userId = req.user.id;
+    const isDemo = req.user.is_anonymous === true;
 
     if (!isValidTicker(ticker)) {
         return res.status(400).json({ error: "Invalid ticker format. Expected 'owner/repo'." });
@@ -901,6 +910,9 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, async (req, res) =
         );
         if (mine.rows[0].has) {
             return res.json({ ticker: repo.ticker, listedOn: 'yours' });
+        }
+        if (isDemo && mine.rows[0].n >= demo.MAX_LISTINGS) {
+            throw new TradeError(`A demo account can have up to ${demo.MAX_LISTINGS} added repositories in its listings.`);
         }
         if (mine.rows[0].n >= MAX_USER_LISTINGS) {
             throw new TradeError(`You can add up to ${MAX_USER_LISTINGS} repositories to your listings.`);
@@ -1047,22 +1059,28 @@ async function loadDiscovery() {
     return grouped;
 }
 
+const discoveryIsFresh = () => discovery.data !== null && Date.now() - discovery.at < CACHE_TTL_MS;
+
+// the board from the cache, or from the database once that's run out
+function currentDiscovery() {
+    if (discoveryIsFresh()) return discovery.data;
+    discovery.inflight ||= loadDiscovery().finally(() => { discovery.inflight = null; });
+    return discovery.inflight;
+}
+
 // the pages with prices on them ask for this every five minutes, when someone comes back to the
 // tab, and when an order ticket opens on the listings page
 const discoveryLimiter = limiter(240, "Too many requests. Wait a moment and try again.");
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=5');
-    if (discovery.data && Date.now() - discovery.at < CACHE_TTL_MS) {
+    if (discoveryIsFresh()) {
         // x-cache header is handy for debugging in devtools
         res.setHeader('X-Cache', 'HIT');
         return res.json(discovery.data);
     }
 
     try {
-        if (!discovery.inflight) {
-            discovery.inflight = loadDiscovery().finally(() => { discovery.inflight = null; });
-        }
-        const data = await discovery.inflight;
+        const data = await currentDiscovery();
         res.setHeader('X-Cache', 'MISS');
         res.json(data);
     } catch (error) {
@@ -1078,6 +1096,92 @@ app.get('/api/discovery', discoveryLimiter, async (req, res) => {
             return res.json({});
         }
         sendError(res, error, 'Discovery fetch failed');
+    }
+});
+
+// whether someone can open a demo account: supabase has to allow anonymous sign-ins. cached for
+// as long as the board is, and "no" whenever supabase can't be asked
+const demoStatus = { available: false, at: 0, inflight: null };
+
+async function loadDemoStatus() {
+    try {
+        const res = await fetch(new URL('/auth/v1/settings', supabaseUrl), {
+            headers: { apikey: supabaseKey }, signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        demoStatus.available = demo.isOffered(await res.json());
+    } catch (error) {
+        console.error(`[Ledger Error] Couldn't read Supabase's sign-in settings: ${error.message}`);
+        demoStatus.available = false;
+    }
+    demoStatus.at = Date.now();
+}
+
+app.get('/api/demo', publicLimiter, async (req, res) => {
+    if (Date.now() - demoStatus.at >= CACHE_TTL_MS) {
+        demoStatus.inflight ||= loadDemoStatus().finally(() => { demoStatus.inflight = null; });
+        await demoStatus.inflight;
+    }
+    res.json({ available: demoStatus.available });
+});
+
+// buys a new demo account its first shares, at the current prices and through the same checks
+// as any order. it only happens once, and not after the account has traded
+app.post('/api/demo/start', authGate, verifyAuth, tradeLimiter, async (req, res) => {
+    const userId = req.user.id;
+    try {
+        if (req.user.is_anonymous !== true) throw new TradeError("This isn't a demo account.", 403);
+        const tickers = demo.startingListings(await currentDiscovery());
+        const trades = await runInTransaction(async (client) => {
+            const account = await client.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]);
+            if (account.rows.length === 0) throw new TradeError("Account not found.", 404);
+            const traded = await client.query('SELECT 1 FROM transactions WHERE user_id = $1 LIMIT 1', [userId]);
+            if (traded.rows.length > 0) return [];
+
+            const fills = [];
+            for (const ticker of tickers) {
+                const repo = await findRepo(client, ticker, 'current_price, raw_stars');
+                const price = Number(repo.current_price);
+                const shares = demo.startingShares({ price, stars: repo.raw_stars });
+                if (shares < 1) continue;
+                fills.push({ shares, ...await buyShares(client, userId, { ticker, shares, expectedPrice: price }) });
+            }
+            return fills;
+        });
+        res.json({ trades });
+    } catch (error) {
+        sendError(res, error, 'Demo start failed');
+    }
+});
+
+// deletes the demo account that asks for it, which is what signing out of one does: with no
+// email or password, nobody could get back in
+app.post('/api/demo/end', authGate, verifyAuth, tradeLimiter, async (req, res) => {
+    try {
+        const removed = await runInTransaction((client) => demo.removeDemoAccounts(client, req.user.id));
+        if (removed === 0) throw new TradeError("This isn't a demo account.", 403);
+        res.json({ success: true });
+    } catch (error) {
+        sendError(res, error, 'Demo end failed');
+    }
+});
+
+// removes the demo accounts that have run out, a batch per transaction. a scheduler calls it,
+// so it's behind the same secret as settlement
+app.post('/api/demo/cleanup', cleanupLimiter, async (req, res) => {
+    if (!secretMatches(req.get('x-cron-secret'), process.env.CRON_SECRET)) {
+        return res.status(401).json({ error: "Unauthorized." });
+    }
+    try {
+        let removed = 0;
+        for (let batch = 1; batch <= 20; batch++) {
+            const count = await runInTransaction((client) => demo.removeDemoAccounts(client));
+            removed += count;
+            if (count < demo.BATCH) break;
+        }
+        res.json({ removed });
+    } catch (error) {
+        sendError(res, error, 'Demo clean-up failed');
     }
 });
 

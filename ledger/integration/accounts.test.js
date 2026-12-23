@@ -15,6 +15,7 @@ test('a new account has $100,000 and holds nothing', async () => {
 test('account routes refuse a request with no token or a bad one', async () => {
     const routes = [
         ['POST', '/api/buy'], ['POST', '/api/sell'], ['POST', '/api/calls'], ['POST', '/api/listings'],
+        ['POST', '/api/demo/start'], ['POST', '/api/demo/end'],
         ['GET', '/api/balance/x'], ['GET', '/api/portfolio/x'], ['GET', '/api/calls'],
         ['GET', '/api/calls/quote/owner/repo'], ['GET', '/api/listings/mine'],
     ];
@@ -34,9 +35,11 @@ test("another user's id in the url still returns your own account", async () => 
     assert.deepStrictEqual((await other.get(`/api/portfolio/${rich.id}`)).body, { portfolio: [] });
 });
 
-test('settlement needs the shared secret', async () => {
-    for (const headers of [{}, { 'x-cron-secret': 'wrong' }]) {
-        const res = await ledger.request('POST', '/api/calls/settle', { headers });
-        assert.strictEqual(res.status, 401);
+test('the scheduled jobs need the shared secret', async () => {
+    for (const route of ['/api/calls/settle', '/api/demo/cleanup']) {
+        for (const headers of [{}, { 'x-cron-secret': 'wrong' }]) {
+            const res = await ledger.request('POST', route, { headers });
+            assert.strictEqual(res.status, 401, route);
+        }
     }
 });
