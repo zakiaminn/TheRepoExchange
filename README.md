@@ -1,6 +1,6 @@
 # The Repo Exchange (TRX)
 
-TRX is a simulated market where GitHub repositories trade like stocks. Each price comes from six public numbers on the repo (stars, forks, watchers, open pull requests, open issues and the date of the last push) put through one formula that lives in this repo, so you can check any price against GitHub yourself.
+TRX is a simulated market where GitHub repositories trade like stocks. Each price comes from five public numbers on the repo (stars, forks, watchers, open pull requests and open issues) and how fast it's gaining stars, put through one formula that lives in this repo, so you can check any price yourself.
 
 **Live:** [therepo.exchange](https://therepo.exchange)
 
@@ -12,15 +12,15 @@ TRX is a simulated market where GitHub repositories trade like stocks. Each pric
 
 You sign up, get $100,000 of simulated cash, and buy and sell shares in repositories. To look around first, you can open a [demo account](#demo-accounts) without an email address. A worker recalculates every price once an hour from the GitHub API. You can also open calls: stake cash on a repo reaching a star count by a date, settled against GitHub's count after the deadline.
 
-I built it so every number can be checked. Each listing page shows its price worked out line by line from the public inputs, and the lines add up to the price you trade at.
+I built it so every number can be checked. Each listing page shows its price worked out line by line, with where every number came from, and the lines add up to the price you trade at.
 
-<img src="docs/listing-valuation.png" alt="A listing page: price history, then the valuation worked out line by line from stars, forks, watchers, open PRs, open issues and recency" width="640">
+<img src="docs/listing-valuation.png" alt="A listing page: price history, then the valuation worked out line by line from stars, forks, watchers, open PRs and open issues" width="640">
 
 The main listings come from four GitHub searches the worker runs every hour (machine learning, Rust and C++, TypeScript and JavaScript, and repos created in the last 30 days). Once a new repo passes 30 days it moves to its own section, "More repos". You can also add any public repo to your own listings. It's priced the same way, and it only shows up on your listings page.
 
 ## Pricing
 
-The formula is versioned (currently PRICING-2):
+A price is the size of a repo times how fast it's growing. The formula is versioned (currently PRICING-3):
 
 ```
 gross = 5.00
@@ -29,31 +29,44 @@ gross = 5.00
       + 0.05  × watchers
       + 1.00  × ln(1 + open PRs)
 
-issue drag = min(1.00 × ln(1 + open issues), 0.6 × gross)
+size = gross - min(1.00 × ln(1 + open issues), 0.6 × gross)
 
-price = max(1.00, (gross - issue drag) × recency)
+pace = 0.75 × stars gained in the last 7 days
+     + 0.25 × 7 × stars gained in the last day
+
+growth = 100 × pace / max(stars, 5000), kept between 0 and 100
+
+price = max(1.00, size × (0.90 + 0.30 × ln(1 + growth)))
 ```
 
-Recency is 1.00 until 30 days after the last push, then falls in a straight line to 0.70 at a year. Prices round to the cent.
+Growth is a percentage a week. A repo that isn't gaining stars is priced at 0.90 times its size, one growing by 1% a week at 1.11 times, and one growing by 10% at 1.62 times. So a price falls when growth slows, even while stars are still coming in. Losing stars counts as no growth. A repo with under 5,000 stars is measured against 5,000, so a few new stars can't multiply a small one's price. Prices round to the cent.
 
-Open PRs and issues are log-scaled so they can't dominate a large repo's price: 5,000 open PRs add about $8.50. That's still several times the price of a small repo, which is why there are [buying limits](#buying-limits).
+A repo's page on GitHub only shows its current star count, so the two earlier counts come from TRX's own hourly readings, and the listing page gives the time of each. When there's no reading from the 3 hours before that moment, the count is taken from a straight line between the readings on either side. If the repo wasn't listed yet, the line starts at 0 stars on the day it was created.
 
-Worked example: 10,000 stars, 500 forks, 300 watchers, 20 open PRs, 10 open issues, pushed recently.
+I chose the numbers by running candidates over TRX's hourly history, 179 main listings from 10 November to 23 December 2026. With these, a typical listing moves 2.6% in a week, against 0.8% under PRICING-2, and a week is a little more likely to be down than up. The last day has a quarter of the weight because 7 days alone react too late: whatever had just taken off was up again three days later 88% of the time. With the last day in, that's 51%. It's six weeks of one winter, so other months could look different.
+
+Open PRs and issues are log-scaled so they can't dominate a large repo's price: 5,000 open PRs add about $8.50 to its size. That's still several times the price of a small repo, which is why there are [buying limits](#buying-limits).
+
+Worked example: 10,000 stars, up from 9,900 a week ago and 9,986 a day ago, with 500 forks, 300 watchers, 20 open PRs and 10 open issues.
 
 ```
-5.00 + 10.00 + 5.00 + 15.00 + ln(21) - ln(11) = 35.65
+size   = 5.00 + 10.00 + 5.00 + 15.00 + ln(21) - ln(11) = 35.65
+pace   = 0.75 × 100 + 0.25 × 7 × 14 = 99.5 stars a week
+growth = 100 × 99.5 / 10,000 = 0.995% a week
+price  = 35.65 × (0.90 + 0.30 × ln(1.995)) = 39.47
 ```
 
 The formula is in [ledger/pricing.js](ledger/pricing.js), [data-engine/pricing.py](data-engine/pricing.py) and [frontend/src/lib/pricing.ts](frontend/src/lib/pricing.ts). All three are tested against the same cases in [pricing/fixtures.json](pricing/fixtures.json).
 
 ## Buying limits
 
-A repo's owner controls its open issues and PRs, so they can move its price. On an empty repo, closing 20 issues and opening 50 PRs takes the price from $2.00 to $8.93. Without a limit, buying before that change and selling after it would multiply a whole balance by about 4.5, and it could be repeated every hour. The same change adds 26% to a repo with 10,000 stars and 300 watchers, and 5% to one with 50,000 stars and 1,500 watchers.
+A repo's owner controls its open issues and PRs, so they can move its price. On an empty repo, closing 20 issues and opening 50 PRs takes the price from $1.80 to $8.04. Without a limit, buying before that change and selling after it would multiply a whole balance by about 4.5, and it could be repeated every hour. The same change adds 26% to a repo with 10,000 stars and 300 watchers, and 5% to one with 50,000 stars and 1,500 watchers. Stars from friends or other accounts move a price further, because they count as growth too.
 
 So the ledger limits how much of a repo an account can buy, by its star count:
 
-- **5,000 stars or more:** $0.20 per star in each repo. That's $2,000 at 10,000 stars and $20,000 at 100,000.
-- **Under 5,000 stars:** $200 across all of them together. Anyone can create any number of small repos, so a limit on each one wouldn't hold.
+- **5,000 stars or more:** $0.10 per star in each repo. That's $1,000 at 10,000 stars and $10,000 at 100,000.
+- **Under 5,000 stars:** $100 across all of them together. Anyone can create any number of small repos, so a limit on each one wouldn't hold.
+- **Added by someone in the last 7 days:** part of the same $100, whatever its size. Until TRX has a week of readings, the price assumes the repo has grown at the same pace since it was created. An old repo that took off yesterday would be listed too low, and the person adding it would know.
 
 The limit covers what you hold, at what you paid for it, and separately what you buy in any 7 days. The first stops a position being built up slowly, and the second stops the same money going round every hour. It's in dollars, so a bigger balance doesn't raise it. Selling has no limit.
 
@@ -121,17 +134,23 @@ Pricing still stopped for 44 days, from 27 September to 10 November. The Worker'
 
 #### One formula in three places
 
-The ledger prices repos people add, the worker prices everything each hour, and the frontend rebuilds the price on each listing page. All three are tested against the same fixture cases. Setting that up turned up two places where the Node and Python copies disagreed: one measured recency in fractional days and the other in whole days, and they rounded half-cents differently.
+The ledger prices repos people add, the worker prices everything each hour, and the frontend rebuilds the price on each listing page. All three are tested against the same fixture cases. Setting that up turned up two places where the Node and Python copies of an earlier formula disagreed: one counted the time since the last push in fractional days and the other in whole days, and they rounded half-cents differently.
 
 #### Price history
 
-A new listing starts with a single price and the worker adds one every hour. Each point records which formula version made it. From 25 September on, every point is a price PRICING-2 produced.
+A new listing starts with a single price and the worker adds one every hour. Each point records which formula version made it.
 
-Before that, the worker ran the previous formula. Its prices from 27 August (when that formula came in) up to the switch are scaled to PRICING-2 by each listing's own price change at the switch, the way stock charts adjust for a split, and the listing page says so under the chart. It's an approximation: one ratio per listing can't account for how its open PRs and issues moved over that month. Open positions' entry prices were scaled the same way, so the switch didn't show up as a gain or loss on any holding. What it did to an account's value has its own line on the portfolio page.
+When the formula changes, older prices are scaled by each listing's own price change at the switch, the way stock charts adjust for a split, and the listing page says so under the chart. Prices from 25 September on that came from PRICING-2 are scaled once. Ones from 27 August to 25 September came from the formula before that, and are scaled for both changes. It's an approximation: one ratio per listing can't account for how its growth, or its open PRs and issues, moved before the switch.
 
-Some history is left out. Before 27 August, a second copy of the worker was writing prices from a different formula at the same time, and the two can't be told apart. A few small repos whose old prices swung with every batch of PRs have no older history either. The ratios are stored with the data, and [data-engine/backfill.py](data-engine/backfill.py) is the script that did it.
+#### Changing the formula
 
-The worker also records the star count with each point, and calls are settled against those readings.
+A new formula changes every price at once, and that shouldn't hand anyone a gain or a loss. So when a listing moves to it, the average price of everyone holding it is scaled by the same ratio, in the same transaction. The percentage each holding is up or down stays the same. What an account is worth does change, and that has its own line on the portfolio page.
+
+Trades and pricing passes keep going while [the script](data-engine/switch_pricing.py) works through the listings one at a time. An order for a listing that's moving waits for it, then fills at the new price or is refused because the price changed. A pass that reaches a listing first moves it the same way. If an older copy of the worker is still running, the database refuses its price for a listing that has already moved. Each listing's row says which formula it's on, so running the script twice changes nothing, and it can put everything back. [Its tests](data-engine/test_switch_db.py) cover each of those.
+
+Some history is left out. Before 27 August, a second copy of the worker was writing prices from a different formula at the same time, and the two can't be told apart. A few small repos whose old prices swung with every batch of PRs have no older history either. The ratios are stored with the data, and [data-engine/backfill.py](data-engine/backfill.py) is the script that scaled the prices from before 25 September.
+
+The worker also records the star count with each point. Growth is worked out from those readings, and calls are settled against them.
 
 #### Polling and the database
 
@@ -141,7 +160,7 @@ The ledger caches that response for five seconds, and requests that arrive durin
 
 #### Trades are checked on the server
 
-The client's price is never trusted. The ledger re-reads the price, rejects the order if it moved more than 1% since you opened the ticket, and fills it in one transaction. That transaction locks your account row before the holding, so two orders can't spend the same cash or the same buying limit, and it retries if Postgres aborts it to break a deadlock. The response carries the price you actually got.
+The client's price is never trusted. The ledger re-reads the price, rejects the order if it moved more than 1% since you opened the ticket, and fills it in one transaction. That transaction holds the listing's price still, and locks your account row before the holding, so two orders can't spend the same cash or the same buying limit, and it retries if Postgres aborts it to break a deadlock. The response carries the price you actually got.
 
 #### Totals that add up
 
@@ -173,9 +192,11 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 
 - A few repos are listed twice, under an old name and the current one (facebook/react and react/react). The listings page matches them on GitHub's node id and hides one, but both are still priced and each has its own page.
 - When another repo takes a listing's name and the listing comes down, the new repo can't be listed under that name. The first one can be listed again under its new name, but shares in the old listing don't move to it.
-- Owners can still move their own repo's price and earn from it, up to the [buying limits](#buying-limits). Closing 20 issues and opening 50 PRs earns up to about $700 a week across all repos under 5,000 stars, or about $1,070 with ones that haven't been pushed to in a year. On a larger repo it's up to about $1,060 a week, worked out from the main listings in December 2026, and an owner with several can do it on each. Going from 1,000 open issues to 1,000 open PRs earns up to about $1,000 a week on the small ones and about $3,460 on a larger one. None of it compounds.
-- A push to a repo that's been quiet for a year raises its price by 43%, whatever its size, and the buying limit is all that bounds it. On vuejs/vue, last pushed to over two years ago, that would earn someone with push access about $18,000. It works once, because a repo takes a year to lose that much again.
-- Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash. A call on a repo that isn't growing can be won with 10 of them.
+- Owners can still move their own repo's price and earn from it, up to the [buying limits](#buying-limits). Closing 20 issues and opening 50 PRs earns up to about $350 a week across all repos under 5,000 stars, and up to about $530 on one of the main listings, worked out from their numbers in December 2026. If 50 more accounts star, fork and watch the repo at the same time, that's about $750 and $1,250. Going from 1,000 open issues to 1,000 open PRs earns up to about $500 on the small ones and $1,730 on a main listing. An owner with several repos over 5,000 stars can do it on each. None of it compounds.
+- Stars can be bought, and nothing here can tell a bought star from a real one. They count as growth, so buying 1,000 in a day for a repo with 10,000 stars that wasn't growing about doubles its price, and earns about $1,100 at the limit. At 100,000 stars, 10,000 bought stars would earn about $11,000. A call on a repo that isn't growing can be won with 10 of them.
+- Someone who reads GitHub's live star counts knows roughly what the next hourly price will be. Over the four weeks to 23 December, a bot that knew every next price exactly and traded within the limits would have earned about $3,700 a week.
+- When GitHub removes stars from many repos at once, growth reads as zero for a week and then recovers, on a schedule anyone can work out. After it did that on 15 December, buying the affected listings would have earned about $4,900 over the next eight days.
+- Growth stops counting stars a day and a week after they arrive, so a price can fall with nothing happening on GitHub that hour.
 - Calls use even money, and the floor doesn't fit every repo equally well. Repos gain fewer stars at weekends, so on the hourly counts, 1 to 3 day calls opened on a Sunday or Monday won about 60% of the time when the repo was growing steadily. Counting weekend days as less moved that to other days instead of fixing it. Slow repos are harder: under 10 stars a day, the 10 star minimum means a 1-day call at the floor won 9% of the time.
 - The floor uses the latest hourly count, so someone who sees a repo take off on GitHub can open a call before the floor catches up. In about 2% of 1-day calls the repo gained a fifth of what it needed within the next hour, and 63% of those would have won.
 - Nothing caps the total number of demo accounts, only how fast one address can open them. Someone with many addresses could open a lot, and each stays for up to seven days.
@@ -290,10 +311,11 @@ docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD
 cd ledger && npm run test:integration
 ```
 
-The worker's own database tests use the same Postgres. They cut its connection partway through a pass, give a listing's name to another repo, and check what gets priced:
+The worker's own database tests use the same Postgres. The first cuts its connection partway through a pass, gives a listing's name to another repo, and checks what gets priced. The second moves listings to a new formula and back, with trades and passes landing around it:
 
 ```
 python3 data-engine/test_worker_db.py
+python3 data-engine/test_switch_db.py
 ```
 
 To use another Postgres (14 or later), set `TEST_DATABASE_URL`. The tests stop if it isn't on your own machine.
