@@ -82,7 +82,7 @@ const FAQ: Group[] = [
     items: [
       {
         q: "What is a repo call?",
-        a: "A repo call is a simulated prediction: you stake simulated capital on a repository's star count reaching a target by a chosen deadline. The target has to clear the repository's recent growth. Settlement is even-money.",
+        a: "A repo call is a simulated prediction: you stake simulated capital on a repository's star count reaching a target by a chosen deadline. The lowest target follows the repository's recent growth and the length of the call. On past star counts, a call at it would have won about three times in ten. Settlement is even-money.",
       },
       {
         q: "How does a call settle?",
@@ -90,11 +90,11 @@ const FAQ: Group[] = [
       },
       {
         q: "What if a repository is delisted before my call resolves?",
-        a: "The call is judged on the last star count on record, so hiding or deleting a repository can't turn a losing call into a refund. A call is only voided, with the stake refunded, if there's no star data for it at all.",
+        a: "The call is judged on the last star count on record, so hiding or deleting a repository can't turn a losing call into a refund. That happens once the hourly update has run in six separate hours since the deadline without a count for it. Hours when the update isn't running don't count. A call is only voided, with the stake refunded, if there's no star data for it at all.",
       },
       {
         q: "Can someone buy stars to win a call or move a price?",
-        a: "Yes, nothing here can tell a bought star from a real one. Each star adds $0.001 to a price, so moving it by a dollar takes a thousand of them. Stakes are capped at $10,000 per call and across your open calls, and all of it is simulated, so buying stars can only win simulated cash.",
+        a: "Yes, nothing here can tell a bought star from a real one. Each star adds $0.001 to a price, so moving it by a dollar takes a thousand of them. A call takes fewer: on a repository that isn't growing, the lowest target is 10 stars away. Stakes are capped at $10,000 per call and across your open calls, and all of it is simulated, so buying stars can only win simulated cash.",
       },
     ],
   },

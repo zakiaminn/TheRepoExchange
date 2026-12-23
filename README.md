@@ -67,10 +67,21 @@ Even money only works if the target isn't a sure thing, so the ledger sets a flo
 
 - Calls are open on the main listings only, for repos with at least 1,000 stars.
 - A repo needs a day of star history first, and its latest star count has to be under two hours old.
-- The target has to be at least today's stars, plus the repo's recent daily growth projected to the deadline, plus 1%. So a call is a bet that the repo beats its own trend.
+- The target can't be lower than a floor that depends on the repo's recent pace and the length of the call.
 - Stakes are capped at $10,000 per call and $10,000 across your open calls.
 
-After the deadline, the call is judged on the first star count the worker records. If the worker prices other listings for six hours and this repo still has no count (it went private, or was deleted), it's judged on the last count on record. Hiding a repo can't turn a losing call into a refund. Hours when the worker isn't running don't count, so an outage can't settle a call on an old number.
+The floor starts from the fastest of three paces: the last week's, the last day's, and 60% of the last six hours'. It projects that to the deadline and slows it down as the gain gets large next to the repo's size, since a repo with 10,000 stars that gains 1,000 in a day rarely keeps it up for a month. A call of a few days needs about 90% of the projection, and one of 45 days or more needs all of it. The floor is always at least 10 stars above today's count.
+
+Those numbers come from trying rules on past star counts. This is how often a call at the floor would have won:
+
+| Length of the call | 1 day | 3 days | 7 days | 14 days | 30 days | 90 days | 1 year |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TRX's hourly counts, 10 November to 23 December 2026 | 29% | 30% | 30% | 27% | 26% | | |
+| GH Archive's record of new stars, 2019 to 2024 | 35% | 33% | 34% | 33% | 34% | 33% | 35% |
+
+The first row is 165 main listings, with a call every six hours. The second is 1,996 calls opened on 14 dates. The floor before this one added a flat 1% to the projection, and on the same hourly counts a 2-day call at it won under 2% of the time.
+
+After the deadline, the call is judged on the first star count the worker records. If the worker has priced the main listings in six separate hours since then and this repo still has no count (it went private, or was deleted), it's judged on the last count on record. Hiding a repo can't turn a losing call into a refund. An hour only counts if at least half of the main listings were priced in it, so an outage can't settle a call on an old number.
 
 The rules are in [ledger/calls.js](ledger/calls.js), with tests in [ledger/calls.test.js](ledger/calls.test.js).
 
@@ -104,7 +115,7 @@ The ledger prices repos people add, the worker prices everything each hour, and 
 
 A new listing starts with a single price and the worker adds one every hour. Each point records which formula version made it. From 25 September on, every point is a price PRICING-2 produced.
 
-Before that, the worker ran the previous formula. Its prices from 27 August (when that formula came in) up to the switch are scaled to PRICING-2 by each listing's own price change at the switch, the way stock charts adjust for a split, and the listing page says so under the chart. It's an approximation: one ratio per listing can't account for how its open PRs and issues moved over that month. Open positions' entry prices were scaled the same way, so the switch didn't show up as anyone's gain or loss.
+Before that, the worker ran the previous formula. Its prices from 27 August (when that formula came in) up to the switch are scaled to PRICING-2 by each listing's own price change at the switch, the way stock charts adjust for a split, and the listing page says so under the chart. It's an approximation: one ratio per listing can't account for how its open PRs and issues moved over that month. Open positions' entry prices were scaled the same way, so the switch didn't show up as a gain or loss on any holding. What it did to an account's value has its own line on the portfolio page.
 
 Some history is left out. Before 27 August, a second copy of the worker was writing prices from a different formula at the same time, and the two can't be told apart. A few small repos whose old prices swung with every batch of PRs have no older history either. The ratios are stored with the data, and [data-engine/backfill.py](data-engine/backfill.py) is the script that did it.
 
@@ -117,6 +128,10 @@ When you're signed in, the listings page asks the ledger for prices every five s
 #### Trades are checked on the server
 
 The client's price is never trusted. The ledger re-reads the price, rejects the order if it moved more than 1% since you opened the ticket, and fills it in one transaction. That transaction locks your account row before the holding, so two orders can't spend the same cash or the same buying limit, and it retries if Postgres aborts it to break a deadlock. The response carries the price you actually got.
+
+#### Totals that add up
+
+The portfolio page splits an account's gain or loss since it opened into shares held, shares sold and settled calls, plus the formula change for accounts that held shares through it. The parts add up to the total to the cent. For that, average prices are stored unrounded, so buying at the current price never changes your profit or loss, and each sale records what its shares had cost, so scaling entry prices later can't rewrite a profit already taken. [Migration 011](migrations/011_account_totals.sql) worked that out for older sales by replaying each account's trades. Where it couldn't, the page says how many sales are missing.
 
 #### Settling calls
 
@@ -135,8 +150,9 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 - A few repos are listed twice, under an old name and the current one (facebook/react and react/react). The listings page matches them on GitHub's node id and hides one, but both are still priced and each has its own page.
 - Owners can still move their own repo's price and earn from it, up to the [buying limits](#buying-limits). Closing 20 issues and opening 50 PRs earns up to about $700 a week across all repos under 5,000 stars, or about $1,070 with ones that haven't been pushed to in a year. On a larger repo it's up to about $1,060 a week, worked out from the main listings in December 2026, and an owner with several can do it on each. Going from 1,000 open issues to 1,000 open PRs earns up to about $1,000 a week on the small ones and about $3,460 on a larger one. None of it compounds.
 - A push to a repo that's been quiet for a year raises its price by 43%, whatever its size, and the buying limit is all that bounds it. On vuejs/vue, last pushed to over two years ago, that would earn someone with push access about $18,000. It works once, because a repo takes a year to lose that much again.
-- Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash.
-- Calls use even money. The target floor comes from recent growth, so a repo that suddenly takes off can still beat it.
+- Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash. A call on a repo that isn't growing can be won with 10 of them.
+- Calls use even money, and the floor doesn't fit every repo equally well. Repos gain fewer stars at weekends, so on the hourly counts, 1 to 3 day calls opened on a Sunday or Monday won about 60% of the time when the repo was growing steadily. Counting weekend days as less moved that to other days instead of fixing it. Slow repos are harder: under 10 stars a day, the 10 star minimum means a 1-day call at the floor won 9% of the time.
+- The floor uses the latest hourly count, so someone who sees a repo take off on GitHub can open a call before the floor catches up. In about 2% of 1-day calls the repo gained a fifth of what it needed within the next hour, and 63% of those would have won.
 - Listing pages are rendered in the browser and marked noindex, so search engines don't list them.
 
 ## Next
@@ -234,12 +250,12 @@ Two more parts of sign-in need setting up in Supabase. The Google button needs t
 These need no database. The Python ones need the packages in `data-engine/requirements.txt`.
 
 ```
-cd ledger && npm test               # call rules and buying limits, plus the fixtures in the Node and TypeScript pricers (Node 24)
+cd ledger && npm test               # call rules, buying limits and account totals, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
 python3 data-engine/test_worker.py  # blocked, renamed and ageing repos
 ```
 
-The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, buying limits, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
+The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, buying limits, account totals, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
 
 ```
 docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
