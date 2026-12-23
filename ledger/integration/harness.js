@@ -1,0 +1,309 @@
+// runs the real ledger against a real postgres for the integration tests. each test file gets
+// its own database, built from migrations/ and dropped at the end, and its own server.
+// supabase auth is a small local http server where a user's token is their id.
+//
+// TEST_DATABASE_URL picks the postgres server, and it has to be a local one
+
+const { test, before, after, beforeEach } = require('node:test');
+const { spawn } = require('child_process');
+const { randomUUID } = require('crypto');
+const { once } = require('events');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const { setTimeout: sleep } = require('timers/promises');
+const { Client, Pool } = require('pg');
+
+const DEFAULT_URL = 'postgres://postgres@localhost:55432/postgres';
+const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
+const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
+const CRON_SECRET = 'test-cron-secret';
+const POOL_SIZE = 10; // the ledger's own limit on open connections
+
+// where pg would really connect for a url, after any host in the query string or environment.
+// throws unless that's this machine
+function localServer(url) {
+    const { host, port, user, password } = new Client({ connectionString: url });
+    if (!LOCAL_HOSTS.includes(host)) {
+        throw new Error(`The integration tests only run against a local Postgres, and TEST_DATABASE_URL points at ${host}.`);
+    }
+    return { host, port, user, password: password || undefined };
+}
+
+// creates an empty database with supabase's auth schema in it. returns how to connect to it,
+// and drop()
+async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL) {
+    const server = localServer(url);
+    const database = `trx_test_${randomUUID().replaceAll('-', '')}`;
+
+    const asAdmin = async (run) => {
+        const client = new Client({ ...server, database: 'postgres' });
+        await client.connect();
+        try { await run(client); } finally { await client.end(); }
+    };
+    await asAdmin((client) => client.query(`CREATE DATABASE ${database} TEMPLATE template0`));
+
+    const config = { ...server, database };
+    const auth = [server.user, server.password].filter(Boolean).map(encodeURIComponent).join(':');
+    const host = server.host.includes(':') ? `[${server.host}]` : server.host;
+    const db = new Pool({ ...config, max: 4 });
+    await db.query(fs.readFileSync(path.join(__dirname, 'supabase.sql'), 'utf8'));
+
+    return {
+        db,
+        config,
+        url: `postgres://${auth}@${host}:${server.port}/${database}`,
+        // the pool's connections are still closing when end() returns, so this waits for them
+        async drop() {
+            await db.end();
+            await asAdmin(async (client) => {
+                for (let i = 0; i < 100; i++) {
+                    const open = await client.query('SELECT 1 FROM pg_stat_activity WHERE datname = $1', [database]);
+                    if (open.rowCount === 0) break;
+                    await sleep(20);
+                }
+                await client.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
+            });
+        },
+    };
+}
+
+// runs every file in migrations/ in order
+async function migrate(db) {
+    for (const file of fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort()) {
+        try {
+            await db.query(fs.readFileSync(path.join(MIGRATIONS, file), 'utf8'));
+        } catch (error) {
+            throw new Error(`${file} failed: ${error.message}`, { cause: error });
+        }
+    }
+}
+
+// answers supabase's "who is this token for" request for the users in `tokens`
+async function startAuth(tokens) {
+    const server = http.createServer((req, res) => {
+        const id = (req.headers.authorization || '').replace('Bearer ', '');
+        const known = req.url === '/auth/v1/user' && tokens.has(id);
+        res.writeHead(known ? 200 : 403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(known
+            ? { id, aud: 'authenticated', role: 'authenticated', email: `${id}@example.test` }
+            : { code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' }));
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+}
+
+async function freePort() {
+    const server = http.createServer().listen(0);
+    await once(server, 'listening');
+    const { port } = server.address();
+    server.close();
+    await once(server, 'close');
+    return port;
+}
+
+// starts server.js and waits until it answers. it runs from this folder and with its own
+// environment, so it never reads ledger/.env
+async function startServer(databaseUrl, authPort) {
+    const port = await freePort();
+    const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+        cwd: __dirname,
+        env: {
+            PATH: process.env.PATH,
+            PORT: String(port),
+            DATABASE_URL: databaseUrl,
+            SUPABASE_URL: `http://127.0.0.1:${authPort}`,
+            SUPABASE_ANON_KEY: 'test-anon-key',
+            CRON_SECRET,
+        },
+        stdio: ['ignore', 'ignore', 'inherit'],
+    });
+    process.once('exit', () => child.kill());
+
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100 && child.exitCode === null; i++) {
+        if (await fetch(base).then((res) => res.ok, () => false)) return { base, child };
+        await sleep(100);
+    }
+    child.kill();
+    throw new Error('The ledger did not start.');
+}
+
+// starts a database, the auth stub and the ledger, and returns the helpers the tests use
+async function startLedger() {
+    const database = await createDatabase();
+    const { db } = database;
+    const tokens = new Set();
+    let auth, server;
+
+    async function stop() {
+        if (server && server.child.exitCode === null) {
+            server.child.kill();
+            await once(server.child, 'exit');
+        }
+        if (auth) {
+            auth.closeAllConnections();
+            auth.close();
+        }
+        await database.drop();
+    }
+
+    try {
+        await migrate(db);
+        auth = await startAuth(tokens);
+        server = await startServer(database.url, auth.address().port);
+    } catch (error) {
+        await stop();
+        throw error;
+    }
+
+    // every request comes from its own address, so the per-ip rate limits never apply
+    let requests = 0;
+    async function request(method, route, { body, token, headers } = {}) {
+        const n = ++requests;
+        const res = await fetch(server.base + route, {
+            method,
+            headers: {
+                'content-type': 'application/json',
+                origin: 'http://localhost:3000',
+                'cf-connecting-ip': `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`,
+                ...(token && { authorization: `Bearer ${token}` }),
+                ...headers,
+            },
+            body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        return { status: res.status, body: await res.json(), headers: res.headers };
+    }
+
+    // creates an account the way a sign-up does, through the trigger on auth.users. `cash`
+    // replaces the starting balance
+    async function signUp({ cash } = {}) {
+        const id = randomUUID();
+        tokens.add(id);
+        await db.query('INSERT INTO auth.users (id, email) VALUES ($1, $2)', [id, `${id}@example.test`]);
+        if (cash !== undefined) await db.query('UPDATE users SET cash_balance = $2 WHERE id = $1', [id, cash]);
+
+        const get = (route) => request('GET', route, { token: id });
+        const post = (route, body) => request('POST', route, { token: id, body });
+        return {
+            id, get, post,
+            buy: (ticker, shares, expectedPrice) => post('/api/buy', { ticker, shares, expectedPrice }),
+            sell: (ticker, shares, expectedPrice) => post('/api/sell', { ticker, shares, expectedPrice }),
+            openCall: (ticker, { target, stake, hours = 48 }) => post('/api/calls', {
+                ticker, targetStars: target, stake, deadline: new Date(Date.now() + hours * 3600_000).toISOString(),
+            }),
+            calls: async () => (await get('/api/calls')).body.calls,
+
+            // straight from the database. cash is text, so it's exact to the cent
+            cash: async () => (await db.query('SELECT cash_balance FROM users WHERE id = $1', [id])).rows[0].cash_balance,
+            holding: async (ticker) => (await db.query(
+                'SELECT shares, average_price FROM portfolios WHERE user_id = $1 AND ticker = $2', [id, ticker]
+            )).rows[0] || null,
+            trades: async () => (await db.query(
+                'SELECT ticker, action, shares, execution_price FROM transactions WHERE user_id = $1 ORDER BY created_at', [id]
+            )).rows,
+        };
+    }
+
+    // lists a repo. the defaults are an active main listing that hasn't been priced yet
+    async function addRepo(ticker, repo = {}) {
+        const { price = 10, stars = 5000, source = 'worker', active = true, category = 'Rust and C++', nodeId = null, name = ticker } = repo;
+        await db.query(
+            `INSERT INTO repositories (ticker, current_price, raw_stars, source, is_active, category,
+                                       github_node_id, github_name, pricing_version)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PRICING-2')`,
+            [ticker, price, stars, source, active, category, nodeId, name]
+        );
+    }
+
+    // records what the worker does when it prices a repo: the new numbers on the listing and a
+    // point in the history. a price or star count that isn't given stays the same
+    async function priceRepo(ticker, { price = null, stars = null } = {}) {
+        await db.query(
+            `WITH listing AS (
+                UPDATE repositories SET current_price = COALESCE($2, current_price),
+                                        raw_stars = COALESCE($3, raw_stars),
+                                        priced_at = now()
+                WHERE ticker = $1 RETURNING *
+             )
+             INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+             SELECT ticker, current_price, raw_stars, pricing_version, priced_at FROM listing`,
+            [ticker, price, stars]
+        );
+    }
+
+    // makes everything recorded so far `hours` older, as if that much time had passed
+    async function elapse(hours) {
+        await db.query(`
+            UPDATE price_history SET created_at = created_at - interval '1 hour' * ${Number(hours)};
+            UPDATE repositories SET priced_at = priced_at - interval '1 hour' * ${Number(hours)};
+            UPDATE calls SET created_at = created_at - interval '1 hour' * ${Number(hours)},
+                             deadline = deadline - interval '1 hour' * ${Number(hours)};
+        `);
+    }
+
+    const settle = async (secret = CRON_SECRET) =>
+        (await request('POST', '/api/calls/settle', { headers: { 'x-cron-secret': secret } })).body;
+
+    // the board once the ledger's five second cache has run out
+    async function discovery() {
+        for (;;) {
+            const res = await request('GET', '/api/discovery');
+            if (res.headers.get('x-cache') !== 'HIT') return res.body;
+            await sleep(250);
+        }
+    }
+
+    // waits until `count` of the ledger's queries are waiting on a lock
+    async function waiting(count) {
+        for (let i = 0; i < 100; i++) {
+            const res = await db.query(
+                `SELECT count(*)::int AS n FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'`
+            );
+            if (res.rows[0].n >= count) return;
+            await sleep(20);
+        }
+        throw new Error(`Expected ${count} queries waiting on a lock.`);
+    }
+
+    // locks an account's row like a trade does, and returns the function that lets go
+    async function lockAccount(user) {
+        const client = await db.connect();
+        await client.query('BEGIN');
+        await client.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [user.id]);
+        return async () => {
+            await client.query('COMMIT');
+            client.release();
+        };
+    }
+
+    // sends requests that all reach the account's row while it's locked, then lets them race
+    // for it. returns the responses in order
+    async function atOnce(user, sends) {
+        if (sends.length > POOL_SIZE) throw new Error(`The ledger only runs ${POOL_SIZE} queries at once.`);
+        const unlock = await lockAccount(user);
+        const responses = Promise.all(sends.map((send) => send()));
+        try { await waiting(sends.length); } finally { await unlock(); }
+        return responses;
+    }
+
+    // empties every table
+    const reset = () => db.query('TRUNCATE auth.users, repositories, transactions, price_history, price_adjustments CASCADE');
+
+    return {
+        db, request, signUp, addRepo, priceRepo, elapse, settle, discovery,
+        waiting, lockAccount, atOnce, reset, stop,
+    };
+}
+
+// one ledger for all the tests in a file, with empty tables before each one
+function useLedger() {
+    const ledger = {};
+    before(async () => { Object.assign(ledger, await startLedger()); });
+    beforeEach(() => ledger.reset());
+    after(() => ledger.stop?.());
+    return ledger;
+}
+
+module.exports = { test, useLedger, createDatabase, migrate, localServer };

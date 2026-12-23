@@ -1,0 +1,105 @@
+// builds a database from migrations/ and checks what comes out
+
+const assert = require('assert');
+const { test, before, after } = require('node:test');
+const { randomUUID } = require('crypto');
+const { createDatabase, migrate, localServer } = require('./harness');
+
+let database, db;
+before(async () => {
+    database = await createDatabase();
+    db = database.db;
+    await migrate(db);
+});
+after(() => database?.drop());
+
+const rows = async (sql, params) => (await db.query(sql, params)).rows;
+
+// every column, constraint, index, policy, function and trigger, as text
+async function describeSchema() {
+    const found = await rows(`
+        SELECT c.oid::regclass || '.' || a.attname || ' ' || format_type(a.atttypid, a.atttypmod)
+               || CASE WHEN a.attnotnull THEN ' not null' ELSE '' END
+               || COALESCE(' default ' || pg_get_expr(d.adbin, d.adrelid), '') AS line
+        FROM pg_class c
+        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+        WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+        UNION ALL
+        SELECT conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid)
+        FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+        UNION ALL
+        SELECT indexdef FROM pg_indexes WHERE schemaname = 'public'
+        UNION ALL
+        SELECT tablename || ' ' || policyname || ' ' || cmd || ' ' || qual FROM pg_policies WHERE schemaname = 'public'
+        UNION ALL
+        SELECT pg_get_functiondef(oid) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+        UNION ALL
+        SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE NOT tgisinternal
+        ORDER BY 1`);
+    return found.map((r) => r.line);
+}
+
+test('running every migration a second time changes nothing', async () => {
+    const id = randomUUID();
+    await db.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
+    await db.query('UPDATE users SET cash_balance = 12.34 WHERE id = $1', [id]);
+    const first = await describeSchema();
+    await migrate(db);
+    assert.deepStrictEqual(await describeSchema(), first);
+    assert.deepStrictEqual(await rows('SELECT cash_balance FROM users WHERE id = $1', [id]), [{ cash_balance: '12.34' }]);
+});
+
+test('signing up opens an account with $100,000, and deleting the user removes it', async () => {
+    const id = randomUUID();
+    await db.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
+    assert.deepStrictEqual(await rows('SELECT cash_balance FROM users WHERE id = $1', [id]), [{ cash_balance: '100000.00' }]);
+    await db.query('DELETE FROM auth.users WHERE id = $1', [id]);
+    assert.deepStrictEqual(await rows('SELECT 1 FROM users WHERE id = $1', [id]), []);
+});
+
+test('every table has row level security on', async () => {
+    const open = await rows(`SELECT relname FROM pg_class
+        WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND NOT relrowsecurity`);
+    assert.deepStrictEqual(open, []);
+});
+
+test('the browser roles can read calls and nothing else', async () => {
+    const grants = await rows(`SELECT table_name, grantee, privilege_type FROM information_schema.role_table_grants
+        WHERE table_schema = 'public' AND grantee IN ('anon', 'authenticated')`);
+    assert.deepStrictEqual(grants, [{ table_name: 'calls', grantee: 'authenticated', privilege_type: 'SELECT' }]);
+});
+
+test('a signed-in user reading calls directly only sees their own', async () => {
+    const [mine, theirs] = [randomUUID(), randomUUID()];
+    for (const id of [mine, theirs]) {
+        await db.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
+        await db.query(
+            "INSERT INTO calls (user_id, ticker, target_stars, stake, deadline) VALUES ($1, 'owner/repo', 100, 10, now())", [id]
+        );
+    }
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL ROLE authenticated');
+        await client.query("SELECT set_config('request.jwt.claim.sub', $1, true)", [mine]);
+        assert.deepStrictEqual((await client.query('SELECT user_id FROM calls')).rows, [{ user_id: mine }]);
+    } finally {
+        await client.query('ROLLBACK');
+        client.release();
+    }
+});
+
+test('the integration tests refuse a database that is not local', async () => {
+    const remote = [
+        'postgres://postgres:pw@db.example.supabase.co:5432/postgres',
+        'postgres://postgres@localhost.example.com/postgres',
+        'postgres://postgres@localhost:55432/postgres?host=db.example.supabase.co',
+        'postgres://localhost@db.example.com/localhost',
+    ];
+    for (const url of remote) {
+        assert.throws(() => localServer(url), /only run against a local Postgres/, url);
+        await assert.rejects(createDatabase(url), /only run against a local Postgres/, url);
+    }
+    assert.strictEqual(localServer('postgres://postgres@127.0.0.1:55432/postgres').host, '127.0.0.1');
+});
