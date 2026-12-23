@@ -30,7 +30,7 @@ function localServer(url) {
     return { host, port, user, password: password || undefined };
 }
 
-// creates an empty database with supabase's auth schema in it. returns how to connect to it,
+// creates an empty database with supabase's auth schema in it. returns a pool for it, its url,
 // and drop()
 async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL) {
     const server = localServer(url);
@@ -38,20 +38,20 @@ async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL
 
     const asAdmin = async (run) => {
         const client = new Client({ ...server, database: 'postgres' });
-        await client.connect();
+        await client.connect().catch((cause) => {
+            throw new Error(`Couldn't connect to Postgres at ${server.host}:${server.port}.`, { cause });
+        });
         try { await run(client); } finally { await client.end(); }
     };
     await asAdmin((client) => client.query(`CREATE DATABASE ${database} TEMPLATE template0`));
 
-    const config = { ...server, database };
     const auth = [server.user, server.password].filter(Boolean).map(encodeURIComponent).join(':');
     const host = server.host.includes(':') ? `[${server.host}]` : server.host;
-    const db = new Pool({ ...config, max: 4 });
+    const db = new Pool({ ...server, database, max: 4 });
     await db.query(fs.readFileSync(path.join(__dirname, 'supabase.sql'), 'utf8'));
 
     return {
         db,
-        config,
         url: `postgres://${auth}@${host}:${server.port}/${database}`,
         // the pool's connections are still closing when end() returns, so this waits for them
         async drop() {
