@@ -2,8 +2,11 @@
 
 import { DEMO_DAYS, DEMO_LISTINGS } from "./demo";
 import { count, plural, usd } from "./format";
-import { DAY_WEIGHT, GROWTH_BASE, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT, W_GROWTH } from "./pricing";
+import { DAY_WEIGHT, GROWTH_BASE, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT, W_GROWTH, growthMultiplier } from "./pricing";
 import { JUST_ADDED_DAYS, LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
+
+// the growth multiplier at a percentage a week
+export const times = (percent: number) => growthMultiplier(percent).toFixed(2);
 
 export const BRAND = {
   ticker: "TRX",
@@ -22,7 +25,7 @@ export const HERO = {
 
 // how the market works, one fact per row
 export const MECHANICS: ReadonlyArray<{ term: string; value: string }> = [
-  { term: "Pricing basis", value: "Weighted from public GitHub activity. Stars, forks and watchers lift a listing; open pull requests add and open issues subtract, both on a log scale. Recalculated every hour." },
+  { term: "Pricing basis", value: `Stars, forks, watchers and open pull requests add to a price, and open issues take from it. Pull requests and issues count on a log scale. The total is multiplied by how fast the repository is gaining stars: ${times(0)} if it isn't, ${times(1)} at 1% a week, ${times(10)} at 10%. Recalculated every hour.` },
   { term: "Settlement", value: "Immediate. T+0." },
   { term: "Opening capital", value: "$100,000.00, credited once, non-renewable." },
   { term: "Order types", value: "Market only. Slippage is checked at the ledger and rejected, not absorbed." },
@@ -81,13 +84,13 @@ export const LANDING = {
   verify: {
     kicker: "Verify",
     title: "Every price shows its working.",
-    body: "A price is a published formula over six public GitHub numbers. Each listing page rebuilds it line by line, so you can check it against GitHub in another tab.",
+    body: "A price comes from a published formula: five public GitHub numbers, and how fast the stars are coming in. Each listing page works it out line by line, with the star counts it used and when they were read.",
     link: "Read the mechanics",
   },
   morph: "Slowed down: the name you click carries into the page it opens.",
   statement: {
     title: "Priced from public numbers, not a hidden model.",
-    body: "Stars, forks, watchers, open pull requests, open issues and the date of the last push. That's the whole input. Anyone can reproduce any listed price from the repository's own page.",
+    body: "Stars, forks, watchers, open pull requests and open issues, plus the star counts from a day and a week earlier. That's the whole input. The current numbers are on GitHub, and each listing shows where the earlier counts come from.",
     link: "Read the source on GitHub",
   },
 } as const;
@@ -195,7 +198,7 @@ export const PORTFOLIO = {
     calls === 0 ? "No calls settled yet." : `${plural(calls, "call")}. Payouts less stakes.`,
   formula: "Formula change",
   formulaNote:
-    "When the pricing formula changed, entry prices were scaled to the new prices. This is how much that moved the cost of the shares held at the time.",
+    "When the pricing formula changes, entry prices are scaled to the new prices. This is how much that has moved the cost of the shares held at the time.",
   unknownCost: (sales: number) => `It includes the profit or loss on ${plural(sales, "sale")} with no cost on record.`,
   total: "Total change",
   failed: "Couldn't load your account. Reload the page to try again.",

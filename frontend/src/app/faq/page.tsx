@@ -2,8 +2,10 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_NAME } from "@/lib/site";
 import { DEMO_ADDED, DEMO_DAYS, DEMO_LISTINGS } from "@/lib/demo";
+import { times } from "@/lib/copy";
 import { count, usd } from "@/lib/format";
 import { JUST_ADDED_DAYS, LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "@/lib/limits";
+import { GROWTH_MIN_STARS } from "@/lib/pricing";
 import { demoOffered } from "@/lib/snapshot";
 
 export const metadata: Metadata = {
@@ -67,15 +69,19 @@ const questions = (demo: boolean): Group[] => [
     items: [
       {
         q: "How are prices set?",
-        a: "A listing's price is derived from the repository's public GitHub activity. Stars, forks, and watchers lift it; open pull requests add; open issues subtract, up to a cap; pull requests and issues both count on a log scale; and the whole figure is aged by how recently the repository was pushed. Prices are recalculated every hour.",
+        a: `From the repository's public GitHub numbers and how fast it's gaining stars. Stars, forks, watchers and open pull requests add to a price, and open issues take from it, up to a cap. Pull requests and issues count on a log scale. The total is then multiplied by the growth in stars over the last week, with extra weight on the last day: ${times(0)} for a repository that isn't growing, ${times(1)} at 1% a week and ${times(10)} at 10%. A repository with under ${count(GROWTH_MIN_STARS)} stars is measured against ${count(GROWTH_MIN_STARS)}, so a few new stars can't multiply a small one's price. Prices are recalculated every hour.`,
       },
       {
         q: "Can I check a price myself?",
-        a: "Yes. Each listing page shows the full derivation: the base, every metric's contribution, the capped issue drag, and the recency factor, all rebuilt from the repository's public numbers so the mark reconciles line by line. Prices are meant to be reproducible, not taken on trust.",
+        a: "Yes. Each listing page works the price out line by line, and the lines add up to it. The current numbers are GitHub's, so you can compare them with the repository's page. That page doesn't show past star counts, so the two earlier ones come from TRX's own hourly readings, and the listing says when each was taken. If there's no reading from then, because the listing is new or an update was missed, it says how the count was filled in.",
       },
       {
         q: "Why did a price move?",
-        a: "Because the underlying public activity moved. New stars, forks, pull requests, or issues, or a fresh push, change the inputs, and the mark is recomputed from them. Nothing is set by hand.",
+        a: "Because the numbers behind it changed: stars, forks, watchers, pull requests, issues, or how fast the stars are coming in. A price can fall while a repository is still gaining stars, if it's gaining them more slowly than before. Nothing is set by hand.",
+      },
+      {
+        q: "What happens when the formula changes?",
+        a: "Every listing gets its price from the new formula, so prices change even though nothing happened on GitHub. The price you paid for each holding is scaled by that listing's own change, so the percentage it's up or down stays the same. What your account is worth does change, and the portfolio page shows how much of that came from the formula. Past prices on a listing's chart are scaled the same way.",
       },
     ],
   },
@@ -109,7 +115,7 @@ const questions = (demo: boolean): Group[] => [
       },
       {
         q: "Can someone buy stars to win a call or move a price?",
-        a: "Yes, nothing here can tell a bought star from a real one. Each star adds $0.001 to a price, so moving it by a dollar takes a thousand of them. A call takes fewer: on a repository that isn't growing, the lowest target is 10 stars away. Stakes are capped at $10,000 per call and across your open calls, and all of it is simulated, so buying stars can only win simulated cash.",
+        a: "Yes, nothing here can tell a bought star from a real one. A burst of stars counts as growth: 1,000 in a day can double the price of a repository with 10,000 that wasn't growing, and that wears off over the next week. The buying limits cap what anyone can make from it. A call takes fewer: on a repository that isn't growing, the lowest target is 10 stars away. Stakes are capped at $10,000 per call and across your open calls, and all of it is simulated, so buying stars can only win simulated cash.",
       },
     ],
   },
