@@ -135,7 +135,9 @@ The worker also records the star count with each point, and calls are settled ag
 
 #### Polling and the database
 
-When you're signed in, the listings page asks the ledger for prices every five seconds, and pauses while the tab is hidden. The ledger caches that response for five seconds, and requests that arrive during a refresh wait on the same query. So Postgres sees at most one listings query every five seconds, however many tabs are open. Rate limits count per visitor, using the client address Cloudflare passes along, or per account once you're signed in.
+Prices change once an hour, so the listings page asks the ledger for them every five minutes. It used to ask every five seconds, 720 times for each new set of prices. It stops while the tab is hidden and asks again when you come back to it. Opening an order ticket asks too, so the ticket gets the current price even if the page was a few minutes behind, and says so if the price changed. A request that fails is tried again after 30 seconds.
+
+The ledger caches that response for five seconds, and requests that arrive during a refresh wait on the same query. So Postgres sees at most one listings query every five seconds, however many tabs are open. Rate limits count per visitor, using the client address Cloudflare passes along, or per account once you're signed in.
 
 #### Trades are checked on the server
 

@@ -254,6 +254,7 @@ export const ORDER = {
   rejected: (reason: string) => `Rejected. ${reason}`,
   insufficient: "Insufficient purchasing power.",
   noPosition: "No position to close.",
+  repriced: (price: string) => `The price changed to ${price} after this page last loaded it.`,
   // the buying limit, and which half of it an order goes over
   limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,
   limitOwn: `The limit is ${usd(LIMIT_PER_STAR)} per star. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,

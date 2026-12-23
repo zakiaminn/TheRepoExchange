@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
 import { SectionRule, Field, Notice } from "@/components/ui";
+import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
 import { AUTH, ERROR, NOTICE, HERO, STATE } from "@/lib/copy";
 import type { DiscoveryResponse } from "@/lib/api";
@@ -69,45 +70,41 @@ export default function LoginView({
 
   // a few live listings for the left column, from the public discovery feed (no auth)
   const [spec, setSpec] = useState<Spec[]>([]);
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-        if (!res.ok) return;
-        const data: DiscoveryResponse = await res.json();
-        // the feed can carry the same repo under two different tickers, so this
-        // dedupes on both the repo name and the exact mark
-        const seenRepo = new Set<string>();
-        const seenMark = new Set<string>();
-        const rows: Spec[] = Object.values(data).flat()
-          .filter((r) => Number.isFinite(Number(r.current_price)))
-          .filter((r) => {
-            const repo = String(r.ticker).split("/").pop()?.toLowerCase() ?? "";
-            const mark = Number(r.current_price).toFixed(2);
-            if (seenRepo.has(repo) || seenMark.has(mark)) return false;
-            seenRepo.add(repo);
-            seenMark.add(mark);
-            return true;
-          })
-          .map((r) => ({
-            ticker: r.ticker,
-            mark: Number(r.current_price),
-            delta:
-              Array.isArray(r.sparkline) && r.sparkline.length > 1
-                ? change(r.sparkline[0], r.sparkline[r.sparkline.length - 1])
-                : null,
-          }))
-          .slice(0, 8);
-        if (alive) setSpec(rows);
-      } catch {
-        // no listings then. the headline and notice still fill the column
-      }
-    };
-    load();
-    const id = window.setInterval(load, 15000);
-    return () => { alive = false; window.clearInterval(id); };
-  }, []);
+  usePriceRefresh(async () => {
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
+      if (!res.ok) return false;
+      const data: DiscoveryResponse = await res.json();
+      // the feed can carry the same repo under two different tickers, so this
+      // dedupes on both the repo name and the exact mark
+      const seenRepo = new Set<string>();
+      const seenMark = new Set<string>();
+      const rows: Spec[] = Object.values(data).flat()
+        .filter((r) => Number.isFinite(Number(r.current_price)))
+        .filter((r) => {
+          const repo = String(r.ticker).split("/").pop()?.toLowerCase() ?? "";
+          const mark = Number(r.current_price).toFixed(2);
+          if (seenRepo.has(repo) || seenMark.has(mark)) return false;
+          seenRepo.add(repo);
+          seenMark.add(mark);
+          return true;
+        })
+        .map((r) => ({
+          ticker: r.ticker,
+          mark: Number(r.current_price),
+          delta:
+            Array.isArray(r.sparkline) && r.sparkline.length > 1
+              ? change(r.sparkline[0], r.sparkline[r.sparkline.length - 1])
+              : null,
+        }))
+        .slice(0, 8);
+      setSpec(rows);
+      return true;
+    } catch {
+      // no listings then. the headline and notice still fill the column
+      return false;
+    }
+  });
 
   // maps supabase's raw error messages to the plain notices in copy.ts
   const readable = (raw: string): string => {

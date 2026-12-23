@@ -9,6 +9,7 @@ import { SectionRule, Notice } from "@/components/ui";
 import { Reveal } from "@/components/Reveal";
 import { PriceField, type FieldSeries } from "@/components/PriceField";
 import { Footage, FootagePause } from "@/components/Footage";
+import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts } from "@/lib/format";
 import { BRAND, HERO, MECHANICS, CLAUSES, NOTICE, CTA, SECTIONS, COLUMNS, AUTH, FOOTER, LANDING, STATE } from "@/lib/copy";
 import type { DiscoveryResponse } from "@/lib/api";
@@ -57,29 +58,24 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
   const [overHero, setOverHero] = useState(true);
   const heroRef = useRef<HTMLElement>(null);
 
-  // discovery is public, so the front page shows the actual market. it polls once a
-  // minute while the tab is visible so the hero's lines can flash when a price moves
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-        if (!res.ok) throw new Error(String(res.status));
-        const flat = flatten((await res.json()) as DiscoveryResponse);
-        if (flat.length > 0) {
-          setListings(flat);
-          setLive(true);
-        }
-      } catch {
-        // the sample listings stay up
-        setFailed(true);
+  // discovery is public, so the front page shows the actual market. it stays current while the
+  // page is open, so the hero's lines can flash when a price moves
+  usePriceRefresh(async () => {
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
+      if (!res.ok) throw new Error(String(res.status));
+      const flat = flatten((await res.json()) as DiscoveryResponse);
+      if (flat.length > 0) {
+        setListings(flat);
+        setLive(true);
       }
-    };
-    load();
-    const id = window.setInterval(() => {
-      if (!document.hidden) load();
-    }, 60000);
-    return () => window.clearInterval(id);
-  }, []);
+      return true;
+    } catch {
+      // the sample listings stay up
+      setFailed(true);
+      return false;
+    }
+  });
 
   useEffect(() => {
     const hero = heroRef.current;

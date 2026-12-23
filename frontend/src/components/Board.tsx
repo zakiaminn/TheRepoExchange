@@ -11,6 +11,7 @@ import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import type { DiscoveryResponse } from "@/lib/api";
+import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
 
@@ -31,9 +32,9 @@ type Holding = {
   current_price: number | string;
 };
 
-type PendingTrade = { ticker: string; quantity: number; price: number } | null;
+// the open order ticket. `notice` says why its price changed
+type PendingTrade = { ticker: string; quantity: number; price: number; notice?: string | null } | null;
 
-const POLL_MS = 5000;
 // prices are recalculated every hour, so two hours without one means an update was missed
 const LATE_MS = 2 * 60 * 60 * 1000;
 
@@ -64,7 +65,6 @@ export function Board({
   const [message, setMessage] = useState<ToastMessage>(null);
   const [pending, setPending] = useState<PendingTrade>(null);
   const [processing, setProcessing] = useState(false);
-  const [ticketNotice, setTicketNotice] = useState<string | null>(null);
   const [mine, setMine] = useState<Repository[]>([]);
 
   const [userId, setUserId] = useState<string | null>(null);
@@ -81,8 +81,12 @@ export function Board({
   );
   const [flash, setFlash] = useState<Record<string, "pos" | "neg">>({});
 
-  // when the prices on screen were calculated, and whether the latest poll failed
-  const [priced, setPriced] = useState<{ at: Date; text: string; late: boolean } | null>(null);
+  // when the prices on screen were calculated, when the page last asked for new ones, and
+  // whether that failed
+  const [pricedAt, setPricedAt] = useState<Date | null>(() =>
+    newestPricing(Object.values(initial ?? {}).flat() as Repository[])
+  );
+  const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [feedDown, setFeedDown] = useState(false);
 
   const supabase = createClient();
@@ -125,82 +129,90 @@ export function Board({
     }
   };
 
-  // the listings you added yourself, which only show on your board
-  const fetchMine = async () => {
+  // the listings you added yourself, which only show on your board. returns them too
+  const fetchMine = async (): Promise<Repository[]> => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
+      if (!session) return [];
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/listings/mine`, {
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
-      if (res.ok) setMine((await res.json()).listings || []);
+      if (!res.ok) return [];
+      const listings: Repository[] = (await res.json()).listings || [];
+      setMine(listings);
+      return listings;
     } catch {
       console.error(ERROR.ledger);
+      return [];
     }
   };
 
-  // the board polls prices every 5 seconds while the tab is visible and catches up as soon
-  // as it's shown again. on the home page a visitor sees the landing page, which runs its
-  // own feed
-  useEffect(() => {
-    if (!userId && landing) return;
-    if (userId) {
-      const loadAccount = async () => {
-        await Promise.all([fetchPortfolio(), fetchBalance(), fetchMine()]);
-      };
-      loadAccount();
-    }
+  // the main listings. returns them too, or null if the ledger can't be reached
+  const fetchDiscovery = async (): Promise<Repository[] | null> => {
+    try {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
+      if (!res.ok) throw new Error(String(res.status));
+      const data: Record<string, Repository[]> = await res.json();
+      const repos = Object.values(data).flat();
+      setDiscovery(data);
+      setPricedAt(newestPricing(repos));
+      setFeedDown(false);
 
-    const fetchDiscovery = async () => {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-        if (!res.ok) {
-          setFeedDown(true);
-          return;
-        }
-        const data = await res.json();
-        setDiscovery(data);
-        const at = newestPricing(Object.values(data).flat() as Repository[]);
-        const now = new Date();
-        setPriced(at && { at, text: pricedTime(at, now), late: now.getTime() - at.getTime() > LATE_MS });
-        setFeedDown(false);
-
-        // work out which marks moved on this poll and flash just those. the number
-        // itself changes straight away and only the cell animates
-        const moved: Record<string, "pos" | "neg"> = {};
-        (Object.values(data).flat() as Repository[]).forEach((r) => {
-          const prev = lastMarks.current[r.ticker];
-          const now = Number(r.current_price);
-          if (prev !== undefined && now !== prev) moved[r.ticker] = now > prev ? "pos" : "neg";
-          lastMarks.current[r.ticker] = now;
-        });
-        if (Object.keys(moved).length > 0) {
-          setFlash(moved);
-          window.setTimeout(() => setFlash({}), 900);
-        }
-      } catch {
-        setFeedDown(true);
-        console.error(ERROR.engine);
+      // work out which marks moved since the last time and flash just those. the number
+      // itself changes straight away and only the cell animates
+      const moved: Record<string, "pos" | "neg"> = {};
+      repos.forEach((r) => {
+        const prev = lastMarks.current[r.ticker];
+        const now = Number(r.current_price);
+        if (prev !== undefined && now !== prev) moved[r.ticker] = now > prev ? "pos" : "neg";
+        lastMarks.current[r.ticker] = now;
+      });
+      if (Object.keys(moved).length > 0) {
+        setFlash(moved);
+        window.setTimeout(() => setFlash({}), 900);
       }
-    };
+      return repos;
+    } catch {
+      setFeedDown(true);
+      console.error(ERROR.engine);
+      return null;
+    } finally {
+      setCheckedAt(new Date());
+    }
+  };
 
-    fetchDiscovery();
-    const interval = setInterval(() => {
-      if (!document.hidden) fetchDiscovery();
-    }, POLL_MS);
-    const onVisible = () => {
-      if (!document.hidden) fetchDiscovery();
+  // every price on the page: the main listings and your own
+  const refreshPrices = async (): Promise<Repository[] | null> => {
+    const [listed, own] = await Promise.all([fetchDiscovery(), userId ? fetchMine() : []]);
+    return listed && [...listed, ...own];
+  };
+
+  // on the home page a visitor sees the landing page, which loads its own prices
+  usePriceRefresh(async () => (await refreshPrices()) !== null, {
+    on: userId !== null || !landing,
+    key: userId ?? "",
+  });
+
+  useEffect(() => {
+    if (!userId) return;
+    const loadAccount = async () => {
+      await Promise.all([fetchPortfolio(), fetchBalance()]);
     };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearInterval(interval); // otherwise it polls forever after unmount
-      document.removeEventListener("visibilitychange", onVisible);
-    };
+    loadAccount();
   }, [userId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const openTicket = (trade: NonNullable<PendingTrade>) => {
-    setTicketNotice(null);
+  // opens at the price on the board, which can be a few minutes old, and gets the current one
+  // straight away. if it's different, the ticket changes to it and says so
+  const openTicket = async (trade: NonNullable<PendingTrade>) => {
     setPending(trade);
+    const repo = (await refreshPrices())?.find((r) => r.ticker === trade.ticker);
+    const price = Number(repo?.current_price ?? trade.price);
+    if (price === trade.price) return;
+    setPending((p) =>
+      p?.ticker === trade.ticker && p.price === trade.price
+        ? { ...p, price, notice: ORDER.repriced(usd(price)) }
+        : p
+    );
   };
 
   const confirmTrade = async () => {
@@ -209,7 +221,7 @@ export function Board({
 
     setProcessing(true);
     setMessage(null);
-    setTicketNotice(null);
+    setPending({ ...pending, notice: null });
     let keepOpen = false;
 
     try {
@@ -233,8 +245,7 @@ export function Board({
       } else if (res.status === 409 && typeof result.price === "number") {
         // the price moved: the ticket stays open at the new price with the reason in it
         keepOpen = true;
-        setPending((p) => p && { ...p, price: result.price });
-        setTicketNotice(result.error);
+        setPending((p) => p && { ...p, price: result.price, notice: result.error });
       } else {
         setMessage({ text: ORDER.rejected(result.error), type: "error" });
       }
@@ -294,6 +305,8 @@ export function Board({
   const morphed = new Set<string>();
   const totalListings = categories.reduce((n, [, repos]) => n + repos.length, 0);
 
+  const late = pricedAt !== null && checkedAt !== null && checkedAt.getTime() - pricedAt.getTime() > LATE_MS;
+
   // the masthead figures, derived from the same quotes as the board below:
   //   listedValue     every listing's mark, summed
   //   positionsValue  your holdings at the live quote, or at the price that came with the
@@ -340,14 +353,14 @@ export function Board({
               {SECTIONS.board}
             </h1>
             <p className="text-[13px] text-ink-2" aria-live="off">
-              {priced === null ? (
+              {pricedAt === null || checkedAt === null ? (
                 categories.length === 0 && STATE.quotes
               ) : (
                 <>
-                  {feedDown ? BOARD.feedDown : priced.late ? BOARD.pricedLate : BOARD.priced}{" "}
+                  {feedDown ? BOARD.feedDown : late ? BOARD.pricedLate : BOARD.priced}{" "}
                   {/* keyed on the time so the reading flashes when new prices come in */}
-                  <time key={priced.at.getTime()} dateTime={priced.at.toISOString()} className="figure tick-read whitespace-nowrap text-ink">
-                    {priced.text}
+                  <time key={pricedAt.getTime()} dateTime={pricedAt.toISOString()} className="figure tick-read whitespace-nowrap text-ink">
+                    {pricedTime(pricedAt, checkedAt)}
                   </time>
                 </>
               )}
@@ -536,7 +549,7 @@ export function Board({
         onQuantityChange={(q) => setPending((p) => p && { ...p, quantity: q })}
         balance={balance}
         processing={processing}
-        notice={ticketNotice}
+        notice={pending?.notice}
         onConfirm={confirmTrade}
         onCancel={() => setPending(null)}
       />

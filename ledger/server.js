@@ -995,7 +995,8 @@ app.get('/api/listings/mine', authGate, verifyAuth, readLimiter, async (req, res
 });
 
 // in-memory cache so the db sees at most one discovery query every 5 seconds however much
-// traffic there is. concurrent misses share the one query that's already running
+// traffic there is. concurrent misses share the one query that's already running. it's short
+// because order tickets take their price from here
 const CACHE_TTL_MS = 5000;
 const MORE_REPOS = 'More repos'; // same name as in data-engine/worker.py
 const discovery = { data: null, at: 0, inflight: null };
@@ -1046,7 +1047,8 @@ async function loadDiscovery() {
     return grouped;
 }
 
-// the frontend polls this endpoint every 5 seconds per signed-in tab
+// the pages with prices on them ask for this every five minutes, when someone comes back to the
+// tab, and when an order ticket opens on the listings page
 const discoveryLimiter = limiter(240, "Too many requests. Wait a moment and try again.");
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=5');
