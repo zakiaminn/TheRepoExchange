@@ -1,0 +1,35 @@
+name: TRX Pricing Watchdog
+
+# fails when no listing has been priced for three hours, and github emails about the failed
+# run. it's on github's own cron, separate from the cloudflare worker that starts pricing, so
+# it still runs when that worker has stopped
+
+on:
+  schedule:
+    - cron: "45 */3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check when prices were last updated
+        env:
+          LISTINGS_URL: https://trx-ledger.onrender.com/api/discovery
+          MAX_AGE_HOURS: "3"
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 90 "$LISTINGS_URL" -o listings.json
+          newest=$(jq -r '[.[][].priced_at // empty] | max // empty' listings.json)
+          if [ -z "$newest" ]; then
+            echo "::error::The ledger returned no priced listings."
+            exit 1
+          fi
+          age=$(jq -rn --arg t "$newest" '(now - ($t | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)) / 3600 * 10 | floor / 10')
+          echo "Prices last updated $newest, $age hours ago."
+          if jq -en --argjson age "$age" --argjson max "$MAX_AGE_HOURS" '$age > $max' > /dev/null; then
+            echo "::error::No listing has been priced for $age hours. The last price is from $newest."
+            exit 1
+          fi
