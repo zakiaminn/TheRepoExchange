@@ -239,6 +239,7 @@ async function startLedger() {
             UPDATE repositories SET priced_at = priced_at - interval '1 hour' * ${Number(hours)};
             UPDATE calls SET created_at = created_at - interval '1 hour' * ${Number(hours)},
                              deadline = deadline - interval '1 hour' * ${Number(hours)};
+            UPDATE transactions SET created_at = created_at - interval '1 hour' * ${Number(hours)};
         `);
     }
 

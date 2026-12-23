@@ -31,7 +31,7 @@ const count = (responses, status) => responses.filter((r) => r.status === status
 
 test('buys and sells fill, and the cash adds up to the cent', async () => {
     await ledger.addRepo('owner/odd', { price: 17.37 });
-    await ledger.addRepo('owner/big', { price: 1234.56 });
+    await ledger.addRepo('owner/big', { price: 1234.56, stars: 50000 });
     const user = await ledger.signUp({ cash: '10000.00' });
 
     const bought = await user.buy('owner/odd', 7, 17.37);

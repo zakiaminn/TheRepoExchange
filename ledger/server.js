@@ -76,6 +76,7 @@ const { computePrice, PRICING_VERSION } = require('./pricing');
 // older prices scaled to the current formula by data-engine/backfill.py
 const ADJUSTED_VERSION = `${PRICING_VERSION}-adjusted`;
 const calls = require('./calls');
+const limits = require('./limits');
 
 const MAX_USER_LISTINGS = 20;
 
@@ -237,6 +238,28 @@ function checkSlippage(price, expectedPrice) {
     }
 }
 
+// what an account has already put into the repos that share a buying limit with this one: the
+// cost of the shares it holds, and what it spent in the last week. a small repo shares its
+// limit with every other small one, on the main listings or not. a larger one only shares it
+// with a second listing of the same github repo
+async function limitUsage(db, userId, { ticker, stars }) {
+    const [sharing, key] = limits.isSmall(stars)
+        ? ['COALESCE(r.raw_stars, 0) < $2', limits.SMALL_REPO_STARS]
+        : ['(r.ticker = $2 OR r.github_node_id = (SELECT github_node_id FROM repositories WHERE ticker = $2))', ticker];
+    const res = await db.query(
+        `SELECT
+            (SELECT COALESCE(SUM(p.shares * p.average_price), 0)
+             FROM portfolios p JOIN repositories r ON r.ticker = p.ticker
+             WHERE p.user_id = $1 AND p.shares > 0 AND ${sharing}) AS held,
+            (SELECT COALESCE(SUM(t.shares * t.execution_price), 0)
+             FROM transactions t JOIN repositories r ON r.ticker = t.ticker
+             WHERE t.user_id = $1 AND t.action = 'BUY'
+               AND t.created_at > now() - make_interval(days => $3) AND ${sharing}) AS bought`,
+        [userId, key, limits.LIMIT_DAYS]
+    );
+    return { held: Number(res.rows[0].held), bought: Number(res.rows[0].bought) };
+}
+
 // buys a stock. this is the big one, has to check the price hasn't moved too much,
 // lock the user's row so two trades can't race each other, and update three tables
 // in one transaction
@@ -249,7 +272,7 @@ app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
         // the whole trade runs in one transaction, and retries itself if postgres aborts
         // it for a deadlock
         const fill = await runInTransaction(async (client) => {
-            const stock = await findRepo(client, ticker, 'ticker, current_price, source, is_active');
+            const stock = await findRepo(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
             if (!stock || stock.is_active !== true) throw new TradeError("Not listed.", 404);
             const price = Number(stock.current_price);
             checkSlippage(price, expectedPrice);
@@ -269,6 +292,12 @@ app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 
             // check the user can actually afford this
             if (cash < totalCost) throw new TradeError("Insufficient purchasing power.");
+
+            // and that it's within the buying limit. the row lock is already held, so orders
+            // sent at the same moment count each other
+            const usage = await limitUsage(client, userId, { ticker: trueTicker, stars: stock.raw_stars });
+            const allowed = limits.checkBuy({ ticker: trueTicker, stars: stock.raw_stars, cost: totalCost, ...usage });
+            if (!allowed.ok) throw new TradeError(allowed.error);
 
             await client.query('UPDATE users SET cash_balance = cash_balance - $1 WHERE id = $2', [totalCost, userId]);
 
@@ -308,8 +337,25 @@ app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
     }
 });
 
+// the buying limit for a repo and how much of it the account has used, for the order ticket
+app.get('/api/limits/:owner/:repo', authGate, verifyAuth, readLimiter, async (req, res) => {
+    const ticker = `${req.params.owner}/${req.params.repo}`;
+    if (!isValidTicker(ticker)) {
+        return res.status(400).json({ error: "Invalid repository format." });
+    }
+    try {
+        const repo = await findRepo(pool, ticker, 'ticker, raw_stars');
+        if (!repo) throw new TradeError("Not listed.", 404);
+        const usage = await limitUsage(pool, req.user.id, { ticker: repo.ticker, stars: repo.raw_stars });
+        res.json({ ticker: repo.ticker, ...limits.quote({ stars: repo.raw_stars, ...usage }) });
+    } catch (error) {
+        sendError(res, error, 'Limit quote failed');
+    }
+});
+
 // same as buy but in reverse. checks they own enough shares instead of checking they
-// have enough cash. a listing that went inactive can still be sold at its last price
+// have enough cash. a listing that went inactive can still be sold at its last price, and
+// the buying limit doesn't apply
 app.post('/api/sell', authGate, verifyAuth, tradeLimiter, async (req, res) => {
     const userId = req.user.id;
 
