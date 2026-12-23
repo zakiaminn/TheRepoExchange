@@ -230,7 +230,7 @@ export default function LoginView({
 
         <div className="relative w-full max-w-md">
           <h2 className="display text-[clamp(2rem,3.6vw,3rem)] text-ink">
-            A market in <span className="swipe">open source.</span>
+            {HERO.headline}
           </h2>
           <p className="mt-5 text-sm leading-relaxed text-ink-2">{HERO.dek}</p>
 

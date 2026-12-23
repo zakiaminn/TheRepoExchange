@@ -28,7 +28,7 @@
   /* the brand colour, sulfur, an acid chartreuse. it works as a fill but not as text,
      so it comes in two:
 
-     --brand      the bright one, for buttons, the accent underline and selection,
+     --brand      the bright one, for buttons, link underlines and selection,
                   with dark text on it (--brand-fg)
      --brand-ink  the text-safe version. olive on light so it stays readable, the
                   same as --brand on dark */
@@ -201,18 +201,6 @@ body::before {
   line-height: 1.03;
   letter-spacing: -0.03em;
   font-variant-numeric: lining-nums tabular-nums;
-}
-
-/* the accent swipe: a chunky sulfur underline under a phrase in a headline. it's a
-   background gradient instead of a real underline so it works inline and survives
-   line wraps, with the text sitting on top in its normal colour */
-.swipe {
-  background-image: linear-gradient(var(--brand), var(--brand));
-  background-repeat: no-repeat;
-  background-position: 0 92%;
-  background-size: 100% 0.24em;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 
 /* every number in the app, in the mono with tabular figures so columns line up */
@@ -555,13 +543,6 @@ body::before {
    travelling curve */
 .segmented-active[data-ready] { transition: clip-path 220ms var(--ease-move); }
 
-/* the underline under "open source." on the landing headline draws itself in once,
-   left to right, just after the headline lands. further down the page it waits for its
-   <Reveal> so it draws when it comes into view */
-@keyframes swipe-in { from { background-size: 0% 0.24em; } }
-.swipe-in { animation: swipe-in 640ms var(--ease) 360ms both; }
-.reveal-scroll[data-state="waiting"] .swipe-in { animation: none; }
-
 /* sections below the fold on the landing page (<Reveal>). they're only hidden once js
    has confirmed they're off-screen, so nothing is hidden without js and nothing
    already in view blinks out */
@@ -597,7 +578,6 @@ body::before {
   .ctl:active:not(:disabled),
   .press:active:not(:disabled) { transform: none; }
   .skeleton::after, .caret { animation: none; }
-  .swipe-in { animation: none; }
   .reveal-scroll[data-state="waiting"] { transform: none; }
   .reveal-group[data-state="waiting"] .stagger-item { transform: none; }
   @starting-style { .drop { transform: none; } }

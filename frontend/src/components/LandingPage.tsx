@@ -144,7 +144,7 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
             <h1 className="display reveal text-[clamp(2.75rem,8vw,5.75rem)] text-ink">
               A market in
               <br />
-              <span className="swipe swipe-in">open source.</span>
+              open source.
             </h1>
             <p className="reveal prose-measure mt-8 text-base leading-relaxed text-ink-2 sm:text-lg" style={{ "--i": 1 } as React.CSSProperties}>
               {HERO.dek}
@@ -378,8 +378,7 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
           <div className="mx-auto grid max-w-[76rem] items-center gap-12 px-5 py-24 sm:px-8 sm:py-32 lg:grid-cols-12 lg:gap-16">
             <Reveal className="lg:col-span-5">
               <h2 className="display text-[clamp(2.25rem,5vw,3.75rem)] text-ink">
-                {CTA.headline.lead} <span className="swipe swipe-in">{CTA.headline.mark}</span>{" "}
-                {CTA.headline.tail}
+                {CTA.headline}
               </h2>
               <p className="prose-measure mt-6 text-base leading-relaxed text-ink-2">{CTA.body}</p>
               <Link href="/login?mode=signup" className="ctl ctl-primary ctl-lg mt-9">
