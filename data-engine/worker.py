@@ -23,8 +23,11 @@ load_dotenv()
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 DATABASE_URL = os.getenv("DATABASE_URL")
 
-# the "new repos" search only finds repos created in the last 30 days
-thirty_days_ago = (datetime.now() - timedelta(days=30)).strftime('%Y-%m-%d')
+# a repo counts as new for 30 days after it's created. after that it moves to "more repos"
+NEW_REPO_DAYS = 30
+NEW_REPOS = "New repos"
+MORE_REPOS = "More repos"
+thirty_days_ago = (datetime.now() - timedelta(days=NEW_REPO_DAYS)).strftime('%Y-%m-%d')
 
 # these are literally just github search queries. each key becomes a category on the
 # board, and a new key shows up as a new category with no other code changes
@@ -32,7 +35,7 @@ CATEGORIES = {
     "Machine learning": "topic:machine-learning stars:>10000",
     "Rust and C++": "language:rust language:c++ stars:>20000",
     "TypeScript and JavaScript": "language:typescript language:javascript stars:>30000",
-    "New repos": f"created:>{thirty_days_ago} stars:>500"
+    NEW_REPOS: f"created:>{thirty_days_ago} stars:>500"
 }
 
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
@@ -116,14 +119,36 @@ def get_open_pr_count(ticker):
     return len(resp.json())        # 0 or 1 open prs (no Link header)
 
 
+def is_blocked(response):
+    """whether github has blocked a repo: a 451 for a legal takedown, or a 403 whose body
+    says why."""
+    if response.status_code == 451:
+        return True
+    if response.status_code != 403:
+        return False
+    try:
+        return "block" in response.json()
+    except ValueError:
+        return False
+
+
+def is_new(created_at):
+    """whether a repo was created in the last 30 days, from github's timestamp."""
+    try:
+        created = datetime.strptime(created_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return False
+    return datetime.now(timezone.utc) - created <= timedelta(days=NEW_REPO_DAYS)
+
+
 def fetch_repo_metrics(ticker):
     """everything the price needs for one repo, from the single-repo endpoint plus the open
-    pr count. returns a dict, "missing" if the repo is gone or private, or None if github
-    couldn't be reached."""
+    pr count. returns a dict, "missing" if the repo is gone, private or blocked by github, or
+    None if github couldn't be reached."""
     resp = github_get(f"https://api.github.com/repos/{ticker}")
     if resp is None:
         return None
-    if resp.status_code == 404:
+    if resp.status_code == 404 or is_blocked(resp):
         return "missing"
     if resp.status_code != 200:
         logger.error(f"GitHub returned {resp.status_code} for {ticker}.")
@@ -151,6 +176,9 @@ def fetch_repo_metrics(ticker):
         "open_issues": max(0, oi_total - open_prs),
         "pushed_at": data.get("pushed_at"),
         "description": description,
+        "created_at": data.get("created_at"),
+        "node_id": data.get("node_id"),
+        "name": data.get("full_name"),  # differs from the ticker once a repo is renamed
     }
 
 
@@ -189,7 +217,8 @@ def fetch_repositories_for_category(category_name: str, query: str) -> list:
 
 def record_price(cursor, ticker, m, current_price, priced_at):
     """writes a fresh price and its inputs onto the listing, plus a history point that also
-    carries the star count calls are settled against."""
+    carries the star count calls are settled against. a listing that isn't new any more moves
+    to "more repos"."""
     cursor.execute(
         """
         UPDATE repositories SET
@@ -202,11 +231,15 @@ def record_price(cursor, ticker, m, current_price, priced_at):
             pushed_at = %s,
             priced_at = %s,
             pricing_version = %s,
+            github_node_id = %s,
+            github_name = %s,
+            category = CASE WHEN category = %s AND NOT %s THEN %s ELSE category END,
             is_active = TRUE
         WHERE ticker = %s;
         """,
         (current_price, m["stars"], m["forks"], m["watchers"], m["open_issues"], m["open_prs"],
-         m["pushed_at"], priced_at, PRICING_VERSION, ticker),
+         m["pushed_at"], priced_at, PRICING_VERSION, m["node_id"], m["name"],
+         NEW_REPOS, is_new(m["created_at"]), MORE_REPOS, ticker),
     )
     cursor.execute(
         """
@@ -217,28 +250,31 @@ def record_price(cursor, ticker, m, current_price, priced_at):
     )
 
 
-def update_known_assets(conn) -> set:
+def update_known_assets(conn) -> tuple:
     """phase 1: go through every repo we already know about and refresh its price. each repo
-    commits on its own, so a run that gets cut off keeps what it already priced."""
+    commits on its own, so a run that gets cut off keeps what it already priced. returns the
+    tickers and github ids phase 2 should skip."""
     logger.info("Phase 1: Updating known assets.")
-    known_tickers = set()  # we hand this back so phase 2 knows what to skip
+    known_tickers = set()
+    known_ids = set()
 
     with conn.cursor() as cursor:
-        cursor.execute("SELECT ticker FROM repositories")
+        cursor.execute("SELECT ticker, github_node_id FROM repositories")
         rows = cursor.fetchall()
 
     if not rows:
         logger.info("No known assets found in database.")
-        return known_tickers
+        return known_tickers, known_ids
 
-    for (ticker,) in rows:
+    for ticker, node_id in rows:
         known_tickers.add(ticker.lower())
         m = fetch_repo_metrics(ticker)
+        known_ids.add(m["node_id"] if isinstance(m, dict) else node_id)
 
         try:
             with conn.cursor() as cursor:
                 if m == "missing":
-                    # repo got deleted, renamed away, or made private, just mark it inactive
+                    # repo got deleted, blocked, or made private, just mark it inactive
                     # (we don't delete the row, keeps the history around)
                     logger.warning(f"Repository {ticker} not found. Marking as inactive.")
                     cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
@@ -257,21 +293,24 @@ def update_known_assets(conn) -> set:
         time.sleep(1)
 
     logger.info("Phase 1 complete.")
-    return known_tickers
+    known_ids.discard(None)
+    return known_tickers, known_ids
 
 
-def process_and_upsert_new_repositories(category_name: str, items: list, known_tickers: set, conn):
+def process_and_upsert_new_repositories(category_name: str, items: list, known_tickers: set,
+                                        known_ids: set, conn):
     """phase 2: lists repos we haven't seen before, priced on the same full metrics as phase
-    1. a repo someone added from the app that turns up in a search moves onto the main board."""
+    1. a repo someone added from the app that turns up in a search moves onto the main board,
+    and one in "more repos" moves to the search's category."""
     records = []
     promoted = []
 
     for item in items:
         ticker = item.get("full_name") or f"{item.get('owner', {}).get('login', '')}/{item.get('name', '')}"
 
-        # already tracking this one. phase 1 already refreshed its price
-        if ticker.lower() in known_tickers:
-            promoted.append((category_name, ticker))
+        # already tracking this one, maybe under an old name. phase 1 already refreshed its price
+        if ticker.lower() in known_tickers or item.get("node_id") in known_ids:
+            promoted.append((category_name, ticker, item.get("node_id"), MORE_REPOS))
             continue
 
         m = fetch_repo_metrics(ticker)
@@ -280,6 +319,7 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
             continue
         records.append((ticker, m))
         known_tickers.add(ticker.lower())  # so it isn't listed twice if it shows up again this run
+        known_ids.add(m["node_id"])
         time.sleep(1)
 
     try:
@@ -287,7 +327,11 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
             # a user-added repo that the search now finds becomes a main listing
             execute_batch(
                 cursor,
-                "UPDATE repositories SET source = 'worker', category = %s WHERE lower(ticker) = lower(%s) AND source = 'user'",
+                """
+                UPDATE repositories SET source = 'worker', category = %s
+                WHERE (lower(ticker) = lower(%s) OR github_node_id = %s)
+                  AND (source = 'user' OR category = %s)
+                """,
                 promoted,
             )
 
@@ -299,12 +343,14 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
                     """
                     INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
                                               raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                              pushed_at, priced_at, is_active, source, pricing_version)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s)
+                                              pushed_at, priced_at, is_active, source, pricing_version,
+                                              github_node_id, github_name)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s, %s, %s)
                     ON CONFLICT (ticker) DO NOTHING
                     """,
                     (ticker, current_price, m["description"], category_name, m["stars"], m["forks"],
-                     m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"], priced_at, PRICING_VERSION),
+                     m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"], priced_at, PRICING_VERSION,
+                     m["node_id"], m["name"]),
                 )
                 if cursor.rowcount == 1:
                     # a new listing starts with a single real price point and the chart fills
@@ -330,7 +376,7 @@ def run_ingestion_pipeline():
     conn = get_db_connection()
     try:
         # phase 1 first so known_tickers is populated before phase 2 checks against it
-        known_tickers = update_known_assets(conn)
+        known_tickers, known_ids = update_known_assets(conn)
 
         # now go find new stuff
         logger.info("Phase 2: Scouting for new trending assets.")
@@ -338,7 +384,7 @@ def run_ingestion_pipeline():
             logger.info(f"Scouting category: {category_name}")
             items = fetch_repositories_for_category(category_name, query)
             if items:
-                process_and_upsert_new_repositories(category_name, items, known_tickers, conn)
+                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids, conn)
             # pause between categories to stay under github's rate limit
             time.sleep(2)
     finally:

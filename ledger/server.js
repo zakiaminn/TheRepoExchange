@@ -201,6 +201,18 @@ async function findRepo(db, ticker, columns = 'ticker') {
     return res.rows[0] || null;
 }
 
+// finds a listing by github's id for the repo, which stays the same through a rename. main
+// listings come first. returns the row or null
+async function findRepoByNodeId(db, nodeId) {
+    if (!nodeId) return null;
+    const res = await db.query(
+        `SELECT ticker, source FROM repositories WHERE github_node_id = $1
+         ORDER BY (source = 'worker') DESC, (lower(ticker) = lower(github_name)) DESC LIMIT 1`,
+        [nodeId]
+    );
+    return res.rows[0] || null;
+}
+
 // checks the body of a buy or sell before anything touches the db
 function readOrder(body) {
     const { ticker, shares, expectedPrice } = body || {};
@@ -526,18 +538,6 @@ function secretMatches(given, expected) {
     return crypto.timingSafeEqual(a, b);
 }
 
-// settles open calls past their deadline. each call is judged on the first star reading at
-// or after its deadline (see resolveStars in ./calls.js). a scheduler calls it, not a user,
-// so it's behind a shared secret instead of user auth. SKIP LOCKED lets overlapping runs
-// split the work instead of paying out twice, and each call runs inside its own savepoint so
-// one bad row can't block everyone else's settlement
-app.post('/api/calls/settle', settleLimiter, async (req, res) => {
-    if (!secretMatches(req.get('x-cron-secret'), process.env.CRON_SECRET)) {
-        return res.status(401).json({ error: "Unauthorized." });
-    }
-
-    try {
-        const tally = await runInTransaction(async (client) => {
 // the worker's first pricing of the main listings at or after a deadline, and its latest one,
 // in ms. `from` is null when nothing has been priced since. it walks the (ticker, created_at)
 // index once per listing
@@ -557,6 +557,18 @@ async function pricingSince(db, deadline) {
     return { from: ms(res.rows[0].from_at), until: ms(res.rows[0].until_at) };
 }
 
+// settles open calls past their deadline. each call is judged on the first star reading at
+// or after its deadline (see resolveStars in ./calls.js). a scheduler calls it, not a user,
+// so it's behind a shared secret instead of user auth. SKIP LOCKED lets overlapping runs
+// split the work instead of paying out twice, and each call runs inside its own savepoint so
+// one bad row can't block everyone else's settlement
+app.post('/api/calls/settle', settleLimiter, async (req, res) => {
+    if (!secretMatches(req.get('x-cron-secret'), process.env.CRON_SECRET)) {
+        return res.status(401).json({ error: "Unauthorized." });
+    }
+
+    try {
+        const tally = await runInTransaction(async (client) => {
             const due = await client.query(
                 `SELECT id, user_id, ticker, direction, target_stars, stake, deadline
                  FROM calls
@@ -584,8 +596,13 @@ async function pricingSince(db, deadline) {
                          ) AS stars`,
                         [row.ticker]
                     );
+                    const priced = after.rows[0]
+                        ? { from: null, until: null }
+                        : await pricingSince(client, row.deadline);
                     const resolved = calls.resolveStars({
                         readingAfter: after.rows[0] || null,
+                        pricedFromMs: priced.from,
+                        pricedUntilMs: priced.until,
                         lastKnownStars: last.rows[0].stars,
                     });
 
@@ -595,14 +612,9 @@ async function pricingSince(db, deadline) {
                         continue;
                     }
 
-                    const priced = after.rows[0]
-                        ? { from: null, until: null }
-                        : await pricingSince(client, row.deadline);
                     const decision = resolved === 'void'
                         ? calls.voidRefund({ stake: row.stake })
                         : calls.settle({
-                        pricedFromMs: priced.from,
-                        pricedUntilMs: priced.until,
                             targetStars: row.target_stars, stake: row.stake,
                             resolvedStars: resolved.stars, direction: row.direction,
                         });
@@ -698,6 +710,14 @@ function githubFailure(status) {
     return new TradeError("GitHub didn't respond. Try again in a minute.", 502);
 }
 
+// whether github has blocked a repo: a 451 for a legal takedown, or a 403 whose body says why
+async function isBlocked(res) {
+    if (res.status === 451) return true;
+    if (res.status !== 403) return false;
+    const body = await res.json().catch(() => null);
+    return Boolean(body && body.block);
+}
+
 // a public repo's metrics straight from github, the same inputs the worker prices with. the
 // open pr count comes from asking for one pr per page and reading the page count out of the
 // Link header, and a repo with pull requests turned off (a 404 there) has none open. github
@@ -708,6 +728,9 @@ async function fetchRepoMetrics(ticker) {
     catch { throw githubFailure(502); }
     if (repoRes.status === 404) {
         throw new TradeError("That repository doesn't exist on GitHub, or it's private.", 404);
+    }
+    if (await isBlocked(repoRes)) {
+        throw new TradeError("GitHub has blocked access to that repository.", 404);
     }
     if (!repoRes.ok) throw githubFailure(repoRes.status);
     const d = await repoRes.json();
@@ -733,6 +756,7 @@ async function fetchRepoMetrics(ticker) {
 
     return {
         ticker: d.full_name,
+        nodeId: typeof d.node_id === 'string' ? d.node_id : null,
         stars: n(d.stargazers_count),
         forks: n(d.forks_count),
         watchers: n(d.subscribers_count),
@@ -777,7 +801,7 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, async (req, res) =
         if (!repo) {
             const m = await fetchRepoMetrics(ticker);
             // what was typed can be a rename or a different casing of a repo that's listed
-            repo = await findRepo(pool, m.ticker, 'ticker, source');
+            repo = await findRepo(pool, m.ticker, 'ticker, source') || await findRepoByNodeId(pool, m.nodeId);
             if (repo && repo.source === 'worker') {
                 return res.json({ ticker: repo.ticker, listedOn: 'main' });
             }
@@ -790,11 +814,12 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, async (req, res) =
                     const inserted = await client.query(
                         `INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
                                                    raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                                   pushed_at, priced_at, is_active, source, pricing_version)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), TRUE, 'user', $11)
+                                                   pushed_at, priced_at, is_active, source, pricing_version,
+                                                   github_node_id, github_name)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), TRUE, 'user', $11, $12, $1)
                          ON CONFLICT (ticker) DO NOTHING`,
                         [m.ticker, price, m.description, m.category, m.stars, m.forks, m.watchers,
-                         m.openIssues, m.openPrs, m.pushedAt, PRICING_VERSION]
+                         m.openIssues, m.openPrs, m.pushedAt, PRICING_VERSION, m.nodeId]
                     );
                     if (inserted.rowCount === 1) {
                         await client.query(
@@ -859,11 +884,13 @@ app.get('/api/listings/mine', authGate, verifyAuth, readLimiter, async (req, res
 // in-memory cache so the db sees at most one discovery query every 5 seconds however much
 // traffic there is. concurrent misses share the one query that's already running
 const CACHE_TTL_MS = 5000;
+const MORE_REPOS = 'More repos'; // same name as in data-engine/worker.py
 const discovery = { data: null, at: 0, inflight: null };
 
 async function loadDiscovery() {
     const result = await pool.query(
-        `SELECT ticker, current_price, description, category, raw_stars
+        `SELECT ticker, current_price, description, category, raw_stars, priced_at,
+                github_node_id, github_name
          FROM repositories WHERE is_active = TRUE AND source = 'worker'
          ORDER BY raw_stars DESC`
     );
@@ -873,30 +900,33 @@ async function loadDiscovery() {
     // facebook/react). github redirects an alias to the canonical repo and returns the
     // same data, so the key is the github node id when the row has one, otherwise
     // stars + mark. when two collide we keep the ticker that isn't the repo named
-    // after itself
+    // after itself, then the one that's the repo's current name on github
     const selfNamed = (r) => {
         const [o = "", n = ""] = String(r.ticker).split("/");
         return o.toLowerCase() === n.toLowerCase();
     };
+    const isCurrentName = (r) => String(r.github_name).toLowerCase() === r.ticker.toLowerCase();
+    const rank = (r) => (selfNamed(r) ? 0 : 2) + (isCurrentName(r) ? 1 : 0);
     const identity = (r) => r.github_node_id ?? `${r.raw_stars}:${r.current_price}`;
     const byIdentity = new Map();
     for (const repo of result.rows) {
         const key = identity(repo);
-        if (!byIdentity.has(key)) {
-            byIdentity.set(key, repo);
-        } else {
-            // prefer the non-self-named alias (drops react/react for facebook/react)
-            const kept = byIdentity.get(key);
-            if (selfNamed(kept) && !selfNamed(repo)) byIdentity.set(key, repo);
-        }
+        const kept = byIdentity.get(key);
+        if (!kept || rank(repo) > rank(kept)) byIdentity.set(key, repo);
     }
 
     // group everything by category so the frontend can render each key as its own
     // board without doing any grouping on its end
     const grouped = {};
-    for (const repo of byIdentity.values()) {
+    for (const { github_node_id, github_name, ...repo } of byIdentity.values()) {
         const categoryName = repo.category || "Uncategorized";
         (grouped[categoryName] ||= []).push({ ...repo, sparkline: lines[repo.ticker] || [] });
+    }
+    // repos that aged out of the new ones go last
+    if (grouped[MORE_REPOS]) {
+        const more = grouped[MORE_REPOS];
+        delete grouped[MORE_REPOS];
+        grouped[MORE_REPOS] = more;
     }
     discovery.data = grouped;
     discovery.at = Date.now();
