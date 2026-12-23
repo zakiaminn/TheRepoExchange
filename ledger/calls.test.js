@@ -109,20 +109,23 @@ check('rejects a deadline too soon or too far out', () => {
 });
 
 // resolveStars
-const deadlineMs = NOW - hour;
 check('uses the first reading after the deadline', () => {
-    assert.deepStrictEqual(resolveStars({ deadlineMs, readingAfter: { stars: 81000 }, lastKnownStars: 90000, now: NOW }), { stars: 81000 });
+    assert.deepStrictEqual(resolveStars({ readingAfter: { stars: 81000 }, pricedFromMs: NOW, pricedUntilMs: NOW, lastKnownStars: 90000 }), { stars: 81000 });
 });
 check('waits for a reading during the grace period', () => {
-    assert.strictEqual(resolveStars({ deadlineMs, readingAfter: null, lastKnownStars: 79000, now: NOW }), 'wait');
+    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS - 1, lastKnownStars: 79000 }), 'wait');
+});
+check('waits when nothing has been priced since the deadline, however long ago it was', () => {
+    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: null, pricedUntilMs: NOW - 28 * day, lastKnownStars: 79000 }), 'wait');
+    assert.strictEqual(resolveStars({ readingAfter: null, pricedFromMs: null, pricedUntilMs: null, lastKnownStars: null }), 'wait');
 });
 check('falls back to the last known count after the grace period, so a hidden repo is still judged', () => {
-    const later = deadlineMs + SETTLE_GRACE_MS;
-    assert.deepStrictEqual(resolveStars({ deadlineMs, readingAfter: null, lastKnownStars: 79000, now: later }), { stars: 79000 });
+    const priced = { pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS };
+    assert.deepStrictEqual(resolveStars({ readingAfter: null, ...priced, lastKnownStars: 79000 }), { stars: 79000 });
 });
 check('voids only when there is no star data at all', () => {
-    const later = deadlineMs + SETTLE_GRACE_MS;
-    assert.strictEqual(resolveStars({ deadlineMs, readingAfter: null, lastKnownStars: null, now: later }), 'void');
+    const priced = { pricedFromMs: NOW, pricedUntilMs: NOW + SETTLE_GRACE_MS };
+    assert.strictEqual(resolveStars({ readingAfter: null, ...priced, lastKnownStars: null }), 'void');
 });
 
 // settle

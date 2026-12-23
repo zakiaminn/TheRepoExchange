@@ -11,7 +11,7 @@ const MIN_HORIZON_MS = 24 * 60 * 60 * 1000;         // deadline at least 1 day o
 const MAX_HORIZON_MS = 365 * 24 * 60 * 60 * 1000;   // and at most 1 year out
 const MAX_READING_AGE_MS = 2 * 60 * 60 * 1000;      // the star count has to be this fresh
 const MIN_HISTORY_MS = 24 * 60 * 60 * 1000;         // star history needed before calls open
-const SETTLE_GRACE_MS = 6 * 60 * 60 * 1000;         // how long settlement waits for a reading
+const SETTLE_GRACE_MS = 6 * 60 * 60 * 1000;         // hours of pricing settlement waits for a reading
 const PAYOUT_MULTIPLIER = 2;                        // even-money: a win returns 2x stake
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -100,14 +100,18 @@ function validateOpen({ stake, targetStars, currentStars, velocityPerDay = 0, de
 }
 
 // picks the star count a due call is judged on. the first reading at or after the deadline
-// wins. if none has come in by the end of the grace period (the worker is behind, or the repo
-// went private or was deleted), it falls back to the last reading on record, so hiding a repo
-// can't turn a loss into a refund. returns { stars }, 'wait', or 'void' when there's no data
-function resolveStars({ deadlineMs, readingAfter, lastKnownStars, now = Date.now() }) {
+// wins. if the worker has priced other listings for the whole grace period since then and this
+// repo still has no reading (it went private or was deleted), it falls back to the last reading
+// on record, so hiding a repo can't turn a loss into a refund. `pricedFromMs` and
+// `pricedUntilMs` are the worker's first pricing after the deadline and its latest one. time
+// when the worker isn't running doesn't count. returns { stars }, 'wait', or 'void' when
+// there's no data
+function resolveStars({ readingAfter, pricedFromMs, pricedUntilMs, lastKnownStars }) {
     if (readingAfter && Number.isFinite(Number(readingAfter.stars))) {
         return { stars: Number(readingAfter.stars) };
     }
-    if (now < deadlineMs + SETTLE_GRACE_MS) return 'wait';
+    if (pricedFromMs == null || pricedUntilMs == null) return 'wait';
+    if (pricedUntilMs - pricedFromMs < SETTLE_GRACE_MS) return 'wait';
     if (lastKnownStars != null && Number.isFinite(Number(lastKnownStars))) {
         return { stars: Number(lastKnownStars) };
     }

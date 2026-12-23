@@ -538,6 +538,25 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
 
     try {
         const tally = await runInTransaction(async (client) => {
+// the worker's first pricing of the main listings at or after a deadline, and its latest one,
+// in ms. `from` is null when nothing has been priced since. it walks the (ticker, created_at)
+// index once per listing
+async function pricingSince(db, deadline) {
+    const res = await db.query(
+        `SELECT min(s.created_at) AS from_at, max(r.priced_at) AS until_at
+         FROM repositories r
+         LEFT JOIN LATERAL (
+            SELECT created_at FROM price_history ph
+            WHERE ph.ticker = r.ticker AND ph.stars IS NOT NULL AND ph.created_at >= $1
+            ORDER BY created_at ASC LIMIT 1
+         ) s ON TRUE
+         WHERE r.source = 'worker'`,
+        [deadline]
+    );
+    const ms = (t) => (t ? new Date(t).getTime() : null);
+    return { from: ms(res.rows[0].from_at), until: ms(res.rows[0].until_at) };
+}
+
             const due = await client.query(
                 `SELECT id, user_id, ticker, direction, target_stars, stake, deadline
                  FROM calls
@@ -566,7 +585,6 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
                         [row.ticker]
                     );
                     const resolved = calls.resolveStars({
-                        deadlineMs: new Date(row.deadline).getTime(),
                         readingAfter: after.rows[0] || null,
                         lastKnownStars: last.rows[0].stars,
                     });
@@ -577,9 +595,14 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
                         continue;
                     }
 
+                    const priced = after.rows[0]
+                        ? { from: null, until: null }
+                        : await pricingSince(client, row.deadline);
                     const decision = resolved === 'void'
                         ? calls.voidRefund({ stake: row.stake })
                         : calls.settle({
+                        pricedFromMs: priced.from,
+                        pricedUntilMs: priced.until,
                             targetStars: row.target_stars, stake: row.stake,
                             resolvedStars: resolved.stars, direction: row.direction,
                         });
