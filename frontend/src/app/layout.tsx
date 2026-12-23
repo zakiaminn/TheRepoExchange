@@ -3,6 +3,7 @@ import { Bricolage_Grotesque, Spline_Sans_Mono } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/Header";
 import { DemoStrip } from "@/components/DemoStrip";
+import { Footer } from "@/components/Footer";
 import {
   SITE_URL,
   SITE_NAME,
@@ -108,6 +109,7 @@ export default function RootLayout({
           <Header />
           <DemoStrip />
           {children}
+          <Footer />
         </div>
       </body>
     </html>

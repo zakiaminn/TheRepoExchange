@@ -12,7 +12,8 @@ import { Footage, FootagePause } from "@/components/Footage";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts } from "@/lib/format";
-import { BRAND, HERO, MECHANICS, CLAUSES, NOTICE, CTA, SECTIONS, COLUMNS, AUTH, FOOTER, LANDING, STATE } from "@/lib/copy";
+import { BRAND, HERO, MECHANICS, CLAUSES, NOTICE, CTA, SECTIONS, COLUMNS, AUTH, LANDING, STATE } from "@/lib/copy";
+import { SOURCE_URL } from "@/lib/site";
 import type { DiscoveryResponse } from "@/lib/api";
 
 type Listing = {
@@ -258,6 +259,7 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
               <p className="prose-measure mt-8 text-base leading-relaxed text-ink-2 sm:text-lg">
                 {LANDING.statement.body}
               </p>
+              <a href={SOURCE_URL} className="link mt-6 inline-block text-base">{LANDING.statement.link}</a>
             </Reveal>
           </section>
         </div>
@@ -405,25 +407,6 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
           </div>
         </section>
       </main>
-
-      {/* colophon */}
-      <footer className="border-t border-rule">
-        <div className="mx-auto flex max-w-[76rem] flex-col gap-6 px-5 py-10 sm:flex-row sm:items-start sm:justify-between sm:px-8">
-          <div>
-            <Wordmark size="sm" />
-            <p className="ref mt-3 max-w-sm leading-relaxed">{FOOTER.colophon}</p>
-            <nav className="mt-4 flex flex-wrap gap-x-4 gap-y-1.5" aria-label="Site">
-              <Link href="/faq" className="ref sig">FAQ</Link>
-              <Link href="/legal/terms" className="ref sig">Terms</Link>
-              <Link href="/legal/privacy" className="ref sig">Privacy</Link>
-              <Link href="/legal/disclaimer" className="ref sig">Disclaimer</Link>
-            </nav>
-          </div>
-          <div className="flex flex-col gap-1.5 sm:items-end">
-            <span className="ref">{FOOTER.rights(new Date().getFullYear())}</span>
-          </div>
-        </div>
-      </footer>
 
       <FootagePause />
     </div>

@@ -14,8 +14,12 @@ export const SITE_TAGLINE = "A market in open source";
 // other names people search for the site by, for the json-ld alternateName
 export const SITE_ALIASES = [SITE_SHORT, "therepo.exchange", "TheRepoExchange"];
 
+// the site's source code, and who built it
+export const SOURCE_URL = "https://github.com/zakiaminn/TheRepoExchange";
+export const AUTHOR_URL = "https://github.com/zakiaminn";
+
 // public profiles that belong to the site, for the json-ld sameAs
-export const SITE_PROFILES = ["https://github.com/zakiaminn/TheRepoExchange"];
+export const SITE_PROFILES = [SOURCE_URL];
 
 // the default meta description, also used in the json-ld. it opens with the name so a
 // search for the name can use it as the snippet

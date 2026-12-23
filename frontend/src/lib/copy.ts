@@ -87,6 +87,7 @@ export const LANDING = {
   statement: {
     title: "Priced from public numbers, not a hidden model.",
     body: "Stars, forks, watchers, open pull requests, open issues and the date of the last push. That's the whole input. Anyone can reproduce any listed price from the repository's own page.",
+    link: "Read the source on GitHub",
   },
 } as const;
 
@@ -412,5 +413,7 @@ export const LABELS = {
 export const FOOTER = {
   colophon:
     "Set in Bricolage Grotesque and Spline Sans Mono. Prices derived from the GitHub REST API. Simulated trading only.",
+  source: "Source on GitHub",
+  author: "Built by Zaki Amin Ahmad",
   rights: (year: number) => `© ${year} ${BRAND.name}`,
 } as const;
