@@ -111,8 +111,10 @@ export function stamp(d: Date): string {
   return `${p(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()} · ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${tz ? " " + tz : ""}`;
 }
 
-// 14:32:07 in local time, for the "Updated" readings
-export function clockTime(d: Date): string {
+// when the prices are from, in local time: 14:32 today, Sep 27, 14:32 on any other day
+export function pricedTime(d: Date, now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const time = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  if (d.toDateString() === now.toDateString()) return time;
+  return `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
 }

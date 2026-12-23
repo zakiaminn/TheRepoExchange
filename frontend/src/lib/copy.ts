@@ -96,6 +96,9 @@ export const CTA = {
 // ten recorded marks, not a calendar period
 export const BOARD = {
   columnsNote: "Mark is the price now. Δ is the move across each listing's last ten recorded marks.",
+  priced: "Prices updated",
+  pricedLate: "The hourly update is late. Prices last updated",
+  feedDown: "Price feed unavailable. Prices last updated",
   yours: "Your listings",
   visitor: "Anyone can browse. Trading needs an account, which starts with $100,000 of simulated cash.",
 } as const;

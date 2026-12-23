@@ -11,7 +11,7 @@ import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import type { DiscoveryResponse } from "@/lib/api";
-import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, clockTime } from "@/lib/format";
+import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
 
 type Repository = {
@@ -20,14 +20,28 @@ type Repository = {
   description: string;
   category: string;
   raw_stars: number;
+  priced_at?: string | null;
   sparkline: number[];
 };
 
-type Holding = { ticker: string; shares: number; average_price: number };
+type Holding = {
+  ticker: string;
+  shares: number;
+  average_price: number | string;
+  current_price: number | string;
+};
 
 type PendingTrade = { ticker: string; quantity: number; price: number } | null;
 
 const POLL_MS = 5000;
+// prices are recalculated every hour, so two hours without one means an update was missed
+const LATE_MS = 2 * 60 * 60 * 1000;
+
+// the latest time any listing was priced, or null if the feed doesn't say
+function newestPricing(repos: Repository[]): Date | null {
+  const times = repos.map((r) => Date.parse(r.priced_at ?? "")).filter(Number.isFinite);
+  return times.length > 0 ? new Date(Math.max(...times)) : null;
+}
 
 // the listings: the market overview, one board per category, then your positions. anyone can
 // read it, and trading needs an account. on the home page (`landing`) visitors get the landing
@@ -67,8 +81,8 @@ export function Board({
   );
   const [flash, setFlash] = useState<Record<string, "pos" | "neg">>({});
 
-  // when the last poll actually returned prices, and whether the latest one failed
-  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  // when the prices on screen were calculated, and whether the latest poll failed
+  const [priced, setPriced] = useState<{ at: Date; text: string; late: boolean } | null>(null);
   const [feedDown, setFeedDown] = useState(false);
 
   const supabase = createClient();
@@ -146,7 +160,9 @@ export function Board({
         }
         const data = await res.json();
         setDiscovery(data);
-        setUpdatedAt(new Date());
+        const at = newestPricing(Object.values(data).flat() as Repository[]);
+        const now = new Date();
+        setPriced(at && { at, text: pricedTime(at, now), late: now.getTime() - at.getTime() > LATE_MS });
         setFeedDown(false);
 
         // work out which marks moved on this poll and flash just those. the number
@@ -280,12 +296,12 @@ export function Board({
 
   // the masthead figures, derived from the same quotes as the board below:
   //   listedValue     every listing's mark, summed
-  //   positionsValue  your holdings at the live quote, or at the average paid for
-  //                   anything not currently on the feed
+  //   positionsValue  your holdings at the live quote, or at the price that came with the
+  //                   portfolio for anything not on the feed
   const marks: Record<string, number> = {};
   categories.forEach(([, repos]) => repos.forEach((r) => { marks[r.ticker] = Number(r.current_price); }));
   const listedValue = Object.values(marks).reduce((s, m) => s + m, 0);
-  const positionsValue = portfolio.reduce((s, h) => s + h.shares * (marks[h.ticker] ?? h.average_price), 0);
+  const positionsValue = portfolio.reduce((s, h) => s + h.shares * (marks[h.ticker] ?? Number(h.current_price)), 0);
 
   // the index strip: ruled cells, the market first, then your account when you have one
   const indexCells: { label: string; value: string; sub: string }[] = [
@@ -324,15 +340,14 @@ export function Board({
               {SECTIONS.board}
             </h1>
             <p className="text-[13px] text-ink-2" aria-live="off">
-              {updatedAt === null ? (
+              {priced === null ? (
                 categories.length === 0 && STATE.quotes
               ) : (
                 <>
-                  {feedDown ? "Price feed unavailable. Last updated " : "Prices updated "}
-                  {/* keyed on the time so each successful poll re-runs the
-                      flash on the reading itself */}
-                  <time key={updatedAt.getTime()} dateTime={updatedAt.toISOString()} className="figure tick-read text-ink">
-                    {clockTime(updatedAt)}
+                  {feedDown ? BOARD.feedDown : priced.late ? BOARD.pricedLate : BOARD.priced}{" "}
+                  {/* keyed on the time so the reading flashes when new prices come in */}
+                  <time key={priced.at.getTime()} dateTime={priced.at.toISOString()} className="figure tick-read whitespace-nowrap text-ink">
+                    {priced.text}
                   </time>
                 </>
               )}
