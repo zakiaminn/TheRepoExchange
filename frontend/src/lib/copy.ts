@@ -1,6 +1,6 @@
 // all the user-facing strings in one place
 
-import { count, usd } from "./format";
+import { count, plural, usd } from "./format";
 import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
 
 export const BRAND = {
@@ -134,10 +134,31 @@ export const SECTIONS = {
   history: "Price history",
   ticket: "Order ticket",
   summary: "Summary",
+  profit: "Profit and loss",
   allocation: "Allocation",
   valuation: "Valuation",
   calls: "Your calls",
   newCall: "Open a call",
+} as const;
+
+// the portfolio page: what each part of the account's gain or loss covers
+export const PORTFOLIO = {
+  since: (start: string) => `since the account opened with ${start}`,
+  held: "Shares held",
+  heldNote: (value: string, cost: string) => `Worth ${value} against a cost basis of ${cost}.`,
+  noneHeld: "No shares held.",
+  sold: "Shares sold",
+  soldNote: (sales: number) =>
+    sales === 0 ? "No sales yet." : `${plural(sales, "sale")}. What the shares sold for, less their average price.`,
+  settled: "Settled calls",
+  settledNote: (calls: number) =>
+    calls === 0 ? "No calls settled yet." : `${plural(calls, "call")}. Payouts less stakes.`,
+  formula: "Formula change",
+  formulaNote:
+    "When the pricing formula changed, entry prices were scaled to the new prices. This is how much that moved the cost of the shares held at the time.",
+  unknownCost: (sales: number) => `It includes the profit or loss on ${plural(sales, "sale")} with no cost on record.`,
+  total: "Total change",
+  failed: "Couldn't load your account. Reload the page to try again.",
 } as const;
 
 // repo calls: a prediction that a repository reaches a star target by a date
@@ -317,6 +338,7 @@ export const LABELS = {
   netWorth: "Net asset value",
   cash: "Cash",
   positionsValue: "Positions",
+  openCalls: "Open calls",
   unrealised: "Unrealised P/L",
   mark: "Mark",
   position: "Position",

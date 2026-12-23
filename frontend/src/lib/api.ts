@@ -24,6 +24,27 @@ export type HoldingRow = {
 // /api/portfolio/:id
 export type PortfolioResponse = { portfolio?: HoldingRow[] };
 
+// /api/account: the account's totals and holdings, in dollars. the four profits add up to
+// `change`
+export type AccountResponse = {
+  startingCash: number;
+  cash: number;
+  positions: number;
+  costBasis: number;
+  openStakes: number;
+  openCalls: number;
+  netAssetValue: number;
+  change: number;
+  heldProfit: number;
+  salesProfit: number;
+  settledProfit: number;
+  formulaChange: number;
+  sales: number;
+  salesWithoutCost: number;
+  settledCalls: number;
+  holdings: Required<HoldingRow>[];
+};
+
 // /api/limits/:owner/:repo: the account's buying limit for a repo in dollars, and how much of
 // it is used. `shared` means it covers every small repo together
 export type LimitResponse = {
