@@ -55,3 +55,55 @@ test('adding a repo that is already on the main listings points at it', async ()
     assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'owner/main' })).body, { ticker: 'Owner/Main', listedOn: 'main' });
     assert.deepStrictEqual((await user.get('/api/listings/mine')).body.listings, []);
 });
+
+// a listing's ticker, price, star count and whether it's active, plus its prices so far
+const listing = async (ticker) => (await ledger.db.query(
+    `SELECT ticker, current_price AS price, raw_stars AS stars, is_active AS active, github_node_id AS id,
+            ARRAY(SELECT price::text FROM price_history h WHERE h.ticker = r.ticker ORDER BY created_at) AS prices
+     FROM repositories r WHERE ticker = $1`, [ticker]
+)).rows[0];
+
+test('adding a repo nobody has listed prices it from github', async () => {
+    ledger.onGitHub('Owner/New', { nodeId: 'R_new', stars: 1000 });
+    const user = await ledger.signUp();
+    assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'owner/missing' })).status, 404);
+    assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'Owner/New' })).body, { ticker: 'Owner/New', listedOn: 'yours' });
+    assert.deepStrictEqual(await listing('Owner/New'), {
+        ticker: 'Owner/New', price: '6.00', stars: 1000, active: true, id: 'R_new', prices: ['6.00'],
+    });
+});
+
+test('adding a renamed repo by its new name finds the listing it already has', async () => {
+    await ledger.addRepo('owner/old-name', { source: 'user', nodeId: 'R_repo' });
+    ledger.onGitHub('owner/new-name', { nodeId: 'R_repo', oldNames: ['owner/old-name'] });
+    const user = await ledger.signUp();
+    assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'owner/new-name' })).body, { ticker: 'owner/old-name', listedOn: 'yours' });
+});
+
+test("a listing can't be moved to a bigger repo that took its name", async () => {
+    // small was listed as owner/name and renamed, then big was renamed to owner/name
+    await ledger.addRepo('owner/name', { price: 5, stars: 0, source: 'user', nodeId: 'R_small' });
+    await ledger.priceRepo('owner/name');
+    ledger.onGitHub('owner/small', { nodeId: 'R_small' });
+    ledger.onGitHub('owner/name', { nodeId: 'R_big', stars: 100000, oldNames: ['owner/big'] });
+    const before = await listing('owner/name');
+    const user = await ledger.signUp();
+
+    // big's old name leads to a name that belongs to small's listing
+    assert.deepStrictEqual(await user.post('/api/listings', { ticker: 'owner/big' }).then(({ status, body }) => ({ status, body })), {
+        status: 409, body: { error: 'owner/name is already listed for a different repository that had the name first.' },
+    });
+
+    // the worker has taken the listing down. adding it again doesn't bring it back or reprice it
+    await user.buy('owner/name', 10, 5);
+    await ledger.db.query("UPDATE repositories SET is_active = FALSE WHERE ticker = 'owner/name'");
+    await user.post('/api/listings', { ticker: 'owner/name' });
+    assert.deepStrictEqual(await listing('owner/name'), { ...before, active: false });
+    assert.deepStrictEqual((await user.get('/api/listings/mine')).body.listings, []);
+    assert.strictEqual((await user.buy('owner/name', 1, 5)).status, 404);
+
+    // whoever holds it can sell at the last price it had, and small can be listed under its new name
+    assert.strictEqual((await user.sell('owner/name', 10, 5)).body.total, 50);
+    assert.strictEqual(await user.cash(), '100000.00');
+    assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'owner/small' })).body, { ticker: 'owner/small', listedOn: 'yours' });
+});

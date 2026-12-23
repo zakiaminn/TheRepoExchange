@@ -1,6 +1,7 @@
 // runs the real ledger against a real postgres for the integration tests. each test file gets
 // its own database, built from migrations/ and dropped at the end, and its own server.
-// supabase auth is a small local http server where a user's token is their id.
+// supabase auth is a small local http server where a user's token is their id, and github is
+// another one that knows the repos a test gives it.
 //
 // TEST_DATABASE_URL picks the postgres server, and it has to be a local one
 
@@ -94,6 +95,19 @@ async function startAuth(tokens) {
     return server;
 }
 
+// answers for github's api from `repos`, a map of the names that work to the repo each leads to.
+// they have no open prs, and any other name is a 404
+async function startGitHub(repos) {
+    const server = http.createServer((req, res) => {
+        const [, owner, name, pulls] = req.url.match(/^\/repos\/([^/]+)\/([^/?]+)(\/pulls)?/) || [];
+        const repo = repos.get(`${owner}/${name}`);
+        res.writeHead(repo ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(repo ? (pulls ? [] : repo) : { message: 'Not Found' }));
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    return server;
+}
+
 async function freePort() {
     const server = http.createServer().listen(0);
     await once(server, 'listening');
@@ -105,9 +119,9 @@ async function freePort() {
 
 // starts server.js and waits until it answers. it runs from this folder and with its own
 // environment, so it never reads ledger/.env
-async function startServer(databaseUrl, authPort) {
+async function startServer(databaseUrl, authPort, githubPort) {
     const port = await freePort();
-    const child = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    const child = spawn(process.execPath, ['--require', path.join(__dirname, 'github.js'), path.join(__dirname, '..', 'server.js')], {
         cwd: __dirname,
         env: {
             PATH: process.env.PATH,
@@ -116,6 +130,7 @@ async function startServer(databaseUrl, authPort) {
             SUPABASE_URL: `http://127.0.0.1:${authPort}`,
             SUPABASE_ANON_KEY: 'test-anon-key',
             CRON_SECRET,
+            GITHUB_STAND_IN: `http://127.0.0.1:${githubPort}`,
         },
         stdio: ['ignore', 'ignore', 'inherit'],
     });
@@ -130,21 +145,22 @@ async function startServer(databaseUrl, authPort) {
     throw new Error('The ledger did not start.');
 }
 
-// starts a database, the auth stub and the ledger, and returns the helpers the tests use
+// starts a database, the two stubs and the ledger, and returns the helpers the tests use
 async function startLedger() {
     const database = await createDatabase();
     const { db } = database;
     const tokens = new Set();
-    let auth, server;
+    const github = new Map();
+    let auth, githubApi, server;
 
     async function stop() {
         if (server && server.child.exitCode === null) {
             server.child.kill();
             await once(server.child, 'exit');
         }
-        if (auth) {
-            auth.closeAllConnections();
-            auth.close();
+        for (const stub of [auth, githubApi].filter(Boolean)) {
+            stub.closeAllConnections();
+            stub.close();
         }
         await database.drop();
     }
@@ -152,7 +168,8 @@ async function startLedger() {
     try {
         await migrate(db);
         auth = await startAuth(tokens);
-        server = await startServer(database.url, auth.address().port);
+        githubApi = await startGitHub(github);
+        server = await startServer(database.url, auth.address().port, githubApi.address().port);
     } catch (error) {
         await stop();
         throw error;
@@ -216,6 +233,15 @@ async function startLedger() {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PRICING-2')`,
             [ticker, price, stars, source, active, category, nodeId, name]
         );
+    }
+
+    // puts a repo on github under its name, and under any old names that lead to it
+    function onGitHub(name, { nodeId, stars = 0, oldNames = [] }) {
+        const repo = {
+            full_name: name, node_id: nodeId, stargazers_count: stars, forks_count: 0, subscribers_count: 0,
+            open_issues_count: 0, pushed_at: new Date().toISOString(), language: 'Go', private: false,
+        };
+        for (const known of [name, ...oldNames]) github.set(known, repo);
     }
 
     // records what the worker does when it prices a repo: the new numbers on the listing and a
@@ -291,11 +317,14 @@ async function startLedger() {
         return responses;
     }
 
-    // empties every table
-    const reset = () => db.query('TRUNCATE auth.users, repositories, transactions, price_history, price_adjustments CASCADE');
+    // empties every table, and github
+    const reset = () => {
+        github.clear();
+        return db.query('TRUNCATE auth.users, repositories, transactions, price_history, price_adjustments CASCADE');
+    };
 
     return {
-        db, request, signUp, addRepo, priceRepo, elapse, settle, discovery,
+        db, request, signUp, addRepo, onGitHub, priceRepo, elapse, settle, discovery,
         waiting, lockAccount, atOnce, reset, stop,
     };
 }

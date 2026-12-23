@@ -203,12 +203,12 @@ async function findRepo(db, ticker, columns = 'ticker') {
     return res.rows[0] || null;
 }
 
-// finds a listing by github's id for the repo, which stays the same through a rename. main
-// listings come first. returns the row or null
+// finds an active listing by github's id for the repo, which stays the same through a rename.
+// main listings come first. returns the row or null
 async function findRepoByNodeId(db, nodeId) {
     if (!nodeId) return null;
     const res = await db.query(
-        `SELECT ticker, source FROM repositories WHERE github_node_id = $1
+        `SELECT ticker, source FROM repositories WHERE github_node_id = $1 AND is_active
          ORDER BY (source = 'worker') DESC, (lower(ticker) = lower(github_name)) DESC LIMIT 1`,
         [nodeId]
     );
@@ -909,7 +909,12 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, async (req, res) =
         if (!repo) {
             const m = await fetchRepoMetrics(ticker);
             // what was typed can be a rename or a different casing of a repo that's listed
-            repo = await findRepo(pool, m.ticker, 'ticker, source') || await findRepoByNodeId(pool, m.nodeId);
+            const sameName = await findRepo(pool, m.ticker, 'ticker, source, github_node_id');
+            // a listing belongs to the repo it started with, even if another one has the name now
+            if (sameName && sameName.github_node_id && sameName.github_node_id !== m.nodeId) {
+                throw new TradeError(`${sameName.ticker} is already listed for a different repository that had the name first.`, 409);
+            }
+            repo = sameName || await findRepoByNodeId(pool, m.nodeId);
             if (repo && repo.source === 'worker') {
                 return res.json({ ticker: repo.ticker, listedOn: 'main' });
             }
