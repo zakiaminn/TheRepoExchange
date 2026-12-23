@@ -1,6 +1,7 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
-connection drops partway. the worker connects through a small proxy that can cut it off at a
-chosen moment. github is stubbed. plain python, exits non-zero on failure.
+connection drops partway, and when a listing's name passes to another repo. the worker connects
+through a small proxy that can cut it off at a chosen moment. github is stubbed. plain python,
+exits non-zero on failure.
 
 TEST_DATABASE_URL picks the postgres server, and it has to be a local one. the tests create
 their own database there and drop it at the end.
@@ -225,6 +226,47 @@ def test_new_listings():
     check("new repos whose commit went through unheard get one price", (error, prices()), (None, listed))
 
 
+def test_names():
+    def listings():
+        """each listing's id, whether it's active, its source, and its price and star readings."""
+        return {ticker: rest for ticker, *rest in query(
+            """SELECT r.ticker, r.github_node_id, r.is_active, r.source,
+                      ARRAY(SELECT h.price || ' at ' || h.stars FROM price_history h
+                            WHERE h.ticker = r.ticker ORDER BY h.created_at)
+               FROM repositories r ORDER BY r.ticker"""
+        )}
+
+    list_repos(("o/name", None))
+    query("UPDATE repositories SET source = 'user'")
+    github = GitHub(repo("o/name", "R_small"))
+    run_pass(github)
+    check("a listing with no id takes the first it sees", listings(),
+          {"o/name": ["R_small", True, "user", ["5.00 at 0"]]})
+
+    github.repos["o/name"] = repo("o/renamed", "R_small", stars=1000)  # github follows the rename
+    run_pass(github)
+    check("a renamed repo is still priced", listings(),
+          {"o/name": ["R_small", True, "user", ["5.00 at 0", "6.00 at 1000"]]})
+
+    big = repo("o/name", "R_big", stars=10000)
+    github.repos["o/name"], github.found = big, [big]
+    run_pass(github)
+    replaced = ["R_small", False, "user", ["5.00 at 0", "6.00 at 1000"]]
+    check("a bigger repo that takes the name isn't priced or promoted", listings(), {"o/name": replaced})
+    check("and the listing keeps its last price", prices()["o/name"][0], "6.00")
+
+    small = repo("o/renamed", "R_small", stars=1000)
+    github.repos["o/renamed"], github.found = small, [big, small]
+    run_pass(github)
+    check("the first repo can be listed again under its new name", listings(),
+          {"o/name": replaced, "o/renamed": ["R_small", True, "worker", ["6.00 at 1000"]]})
+
+    github.repos["o/name"], github.found = repo("o/name", "R_small", stars=2000), []
+    run_pass(github)
+    check("and its listing comes back if it gets the name back", listings()["o/name"],
+          ["R_small", True, "user", ["5.00 at 0", "6.00 at 1000", "7.00 at 2000"]])
+
+
 def test_database_down():
     github = four_repos(during={"o/b": lambda: proxy.cut_at(b"UPDATE", down=True)})
     error, waited = run_pass(github)
@@ -261,6 +303,7 @@ try:
 
     test_known_listings()
     test_new_listings()
+    test_names()
     test_database_down()
 finally:
     if admin:

@@ -1,6 +1,6 @@
-"""checks how the worker reads github's answers: blocked repos, renamed repos, and when a repo
-stops being new. github's responses are stubbed, so no network and no database. plain python,
-exits non-zero on failure.
+"""checks how the worker reads github's answers: blocked repos, renamed repos, names that pass to
+another repo, and when a repo stops being new. github's responses are stubbed, so no network and
+no database. plain python, exits non-zero on failure.
 """
 
 import sys
@@ -53,6 +53,42 @@ check("no answer from github is skipped", fetch(None), None)
 renamed = fetch(Response(200, {"full_name": "owner/new-name", "node_id": "R_1", "stargazers_count": 5}))
 check("a renamed repo keeps its id", renamed["node_id"], "R_1")
 check("a renamed repo comes back with its current name", renamed["name"], "owner/new-name")
+
+
+
+class Recorder:
+    """stands in for worker.Database. it has one listing, and records what's done to it."""
+
+    def __init__(self, node_id):
+        self.node_id = node_id
+        self.done = []
+
+    def run(self, work, *args):
+        if work is worker.known_listings:
+            return [("owner/repo", self.node_id)]
+        self.done.append(work.__name__)
+
+
+def update(listed_id, **repo):
+    """what a pass does to a listing with this id when github answers with `repo`, and the ids
+    it tells the search to skip."""
+    fetch(Response(200, {"full_name": "owner/repo", "stargazers_count": 5, **repo}))
+    db = Recorder(listed_id)
+    _, known_ids = worker.update_known_assets(db)
+    return db.done, known_ids
+
+
+worker.time.sleep = lambda seconds: None
+# github's two ids for one repo, in the older format and the newer one
+OLD_ID, NEW_ID = "MDEwOlJlcG9zaXRvcnkxMDI3MDI1MA==", "R_kgDOAJy2Kg"
+check("a listing is priced from the repo it started with", update("R_1", node_id="R_1"), (["record_price"], {"R_1"}))
+check("a rename keeps the id, so it's still priced", update("R_1", node_id="R_1", full_name="owner/new-name"),
+      (["record_price"], {"R_1"}))
+check("a listing with no id yet takes the first one", update(None, node_id="R_1"), (["record_price"], {"R_1"}))
+check("another repo under the name isn't priced", update("R_1", node_id="R_2"), (["deactivate"], set()))
+check("a repo whose id changes format is still the same one", update(OLD_ID, node_id=NEW_ID, id=10270250),
+      (["record_price"], {NEW_ID}))
+check("another repo in the newer format isn't", update(OLD_ID, node_id="R_2", id=2), (["deactivate"], set()))
 
 check("a repo created yesterday is new", worker.is_new(ago(1)), True)
 check("a repo created 29 days ago is new", worker.is_new(ago(29)), True)

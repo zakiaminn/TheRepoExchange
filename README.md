@@ -105,6 +105,12 @@ A pricing pass takes about seven minutes, and the database connection can drop p
 
 On 16 December it didn't do this. One dropped connection ended the run, and every listing after that point kept its old price until the next hour. The [test for it](data-engine/test_worker_db.py) cuts a real connection at each of those moments.
 
+#### One repo per listing
+
+GitHub lets an owner rename a repo and then give its old name to another one. The worker used to price whichever repo had a listing's name, so an owner could list a tiny repo for a few dollars, buy it, rename a bigger one into its place and sell at the bigger one's price. The jump in stars could win a call too.
+
+Now each listing keeps GitHub's id for the repo it started with. A rename doesn't change the id, so a renamed repo is still priced. When the name leads to a repo with a different id, the listing is taken down. It gets no new prices or star counts and can't be bought, and anyone holding it can sell at its last price. Open calls on it are judged on its last star count, the same as for a repo that was hidden. The listing comes back if the first repo gets its name back.
+
 #### Running on the hour
 
 GitHub Actions can run a workflow on a cron schedule, but GitHub delays those runs when Actions is busy. Between 24 and 27 September the hourly pricing job ran 17 times in 58 hours, with a median gap of almost four hours. Calls need a star count under two hours old, so that kept them closed for most of each gap.
@@ -154,6 +160,7 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 ## Known issues
 
 - A few repos are listed twice, under an old name and the current one (facebook/react and react/react). The listings page matches them on GitHub's node id and hides one, but both are still priced and each has its own page.
+- When another repo takes a listing's name and the listing comes down, the new repo can't be listed under that name. The first one can be listed again under its new name, but shares in the old listing don't move to it.
 - Owners can still move their own repo's price and earn from it, up to the [buying limits](#buying-limits). Closing 20 issues and opening 50 PRs earns up to about $700 a week across all repos under 5,000 stars, or about $1,070 with ones that haven't been pushed to in a year. On a larger repo it's up to about $1,060 a week, worked out from the main listings in December 2026, and an owner with several can do it on each. Going from 1,000 open issues to 1,000 open PRs earns up to about $1,000 a week on the small ones and about $3,460 on a larger one. None of it compounds.
 - A push to a repo that's been quiet for a year raises its price by 43%, whatever its size, and the buying limit is all that bounds it. On vuejs/vue, last pushed to over two years ago, that would earn someone with push access about $18,000. It works once, because a repo takes a year to lose that much again.
 - Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash. A call on a repo that isn't growing can be won with 10 of them.
@@ -258,17 +265,17 @@ These need no database. The Python ones need the packages in `data-engine/requir
 ```
 cd ledger && npm test               # call rules, buying limits and account totals, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
-python3 data-engine/test_worker.py  # blocked, renamed and ageing repos
+python3 data-engine/test_worker.py  # blocked, renamed, replaced and ageing repos
 ```
 
-The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, buying limits, account totals, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
+The integration tests run the real ledger against a real Postgres, with local stand-ins for Supabase sign-in and GitHub. They cover trades, buying limits, account totals, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
 
 ```
 docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
 cd ledger && npm run test:integration
 ```
 
-The worker's own database tests use the same Postgres. They cut its connection partway through a pass and check that every listing still gets one price:
+The worker's own database tests use the same Postgres. They cut its connection partway through a pass, give a listing's name to another repo, and check what gets priced:
 
 ```
 python3 data-engine/test_worker_db.py

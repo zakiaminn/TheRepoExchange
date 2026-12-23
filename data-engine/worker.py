@@ -1,3 +1,4 @@
+import base64
 import os
 import sys
 import time
@@ -143,6 +144,14 @@ def is_new(created_at):
     return datetime.now(timezone.utc) - created <= timedelta(days=NEW_REPO_DAYS)
 
 
+def is_same_repo(known_id, m):
+    """whether github's answer is still about the repo with this id. a rename keeps the id, but
+    another repo can be given the name afterwards. ids come in two formats, and the older one is
+    just the repo's number in base64, so a repo that moves to the newer one still matches."""
+    old_format = base64.b64encode(f"010:Repository{m['number']}".encode()).decode()
+    return known_id in (m["node_id"], old_format)
+
+
 def fetch_repo_metrics(ticker):
     """everything the price needs for one repo, from the single-repo endpoint plus the open
     pr count. returns a dict, "missing" if the repo is gone, private or blocked by github, or
@@ -180,6 +189,7 @@ def fetch_repo_metrics(ticker):
         "description": description,
         "created_at": data.get("created_at"),
         "node_id": data.get("node_id"),
+        "number": data.get("id"),
         "name": data.get("full_name"),  # differs from the ticker once a repo is renamed
     }
 
@@ -309,8 +319,8 @@ def record_price(cursor, ticker, m, current_price, priced_at):
 
 
 def deactivate(cursor, ticker):
-    """takes a listing off the board. the row stays, so holders can sell at its last price and
-    the next pass that finds the repo again puts it back."""
+    """takes a listing off the board. the row stays, so holders can sell at its last price, and
+    a later pass that finds the repo there again puts it back."""
     cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
 
 
@@ -321,7 +331,8 @@ def known_listings(cursor):
 
 def update_known_assets(db) -> tuple:
     """phase 1: go through every repo we already know about and refresh its price. each repo
-    commits on its own, so a run that gets cut off keeps what it already priced. returns the
+    commits on its own, so a run that gets cut off keeps what it already priced. a listing keeps
+    the first github id it gets, and isn't priced from a repo with another one. returns the
     tickers and github ids phase 2 should skip."""
     logger.info("Phase 1: Updating known assets.")
     known_tickers = set()
@@ -335,10 +346,17 @@ def update_known_assets(db) -> tuple:
     for ticker, node_id in rows:
         known_tickers.add(ticker.lower())
         m = fetch_repo_metrics(ticker)
-        known_ids.add(m["node_id"] if isinstance(m, dict) else node_id)
+        # another repo has the name now. the listed one may be on github under a new name, so its
+        # id stays out of known_ids and phase 2 can list it there
+        replaced = isinstance(m, dict) and node_id is not None and not is_same_repo(node_id, m)
+        if not replaced:
+            known_ids.add(m["node_id"] if isinstance(m, dict) else node_id)
 
         try:
-            if m == "missing":
+            if replaced:
+                logger.warning(f"{ticker} is a different repository now. Marking as inactive.")
+                db.run(deactivate, ticker)
+            elif m == "missing":
                 # repo got deleted, blocked, or made private
                 logger.warning(f"Repository {ticker} not found. Marking as inactive.")
                 db.run(deactivate, ticker)
@@ -366,7 +384,7 @@ def save_new_repositories(cursor, category_name, records, promoted, priced_at):
         cursor,
         """
         UPDATE repositories SET source = 'worker', category = %s
-        WHERE (lower(ticker) = lower(%s) OR github_node_id = %s)
+        WHERE (github_node_id = %s OR (github_node_id IS NULL AND lower(ticker) = lower(%s)))
           AND (source = 'user' OR category = %s)
         """,
         promoted,
@@ -414,7 +432,7 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
 
         # already tracking this one, maybe under an old name. phase 1 already refreshed its price
         if ticker.lower() in known_tickers or item.get("node_id") in known_ids:
-            promoted.append((category_name, ticker, item.get("node_id"), MORE_REPOS))
+            promoted.append((category_name, item.get("node_id"), ticker, MORE_REPOS))
             continue
 
         m = fetch_repo_metrics(ticker)
