@@ -123,6 +123,28 @@ test('a holding scaled by a formula change keeps its scaled average, and each sa
     assert.strictEqual(await user.average('owner/repo'), 60);
 });
 
+test('a later change of formula scales the average too, wherever it falls between trades', async () => {
+    const user = await account('100000.00');
+    await user.buy('2026-09-10', 'owner/repo', 10, 100);
+    await switchFormula('owner/repo', 0.5);
+    await user.buy('2026-10-02', 'owner/repo', 10, 60);
+    await user.sell('2026-10-03', 'owner/repo', 5, 80);
+    // PRICING-3, and back, and again
+    for (const [day, version, from, to] of [
+        ['2026-12-23', 'PRICING-3', 80, 100], ['2026-12-24', 'PRICING-2-restored', 100, 80], ['2026-12-25', 'PRICING-3', 80, 96],
+    ]) {
+        await db.query('INSERT INTO price_adjustments VALUES ($1, $2, $3, $4, $5, $5::numeric / $4::numeric)', ['owner/repo', day, version, from, to]);
+        await db.query("UPDATE portfolios SET average_price = average_price * $1::numeric / $2 WHERE ticker = 'owner/repo'", [to, from]);
+    }
+    await user.sell('2026-12-26', 'owner/repo', 5, 99);
+
+    for (let i = 0; i < 2; i++) {
+        await run();
+        assert.deepStrictEqual(await user.costs(), [275, 330]);
+        assert.ok(Math.abs(await user.average('owner/repo') - 66) < 1e-9);
+    }
+});
+
 test("shares from before the older formula are costed from the average on record", async () => {
     const user = await account('10000.00');
     await user.buy('2026-08-01', 'owner/repo', 10, 100);

@@ -29,7 +29,8 @@ ALTER TABLE transactions ADD COLUMN IF NOT EXISTS cost numeric;
 -- before it and b comes from later buys. price_adjustments has the scale for shares bought since
 -- 27 august, when the formula before that came in. for older ones it's worked out from the
 -- average on record, and the cost stays null when the holding has been sold out and bought
--- again. a holding that doesn't match its trades is left alone
+-- again. later switches (see data-engine/switch_pricing.py) scaled every share held by the exact
+-- ratio of the two prices. a holding that doesn't match its trades is left alone
 DO $$
 DECLARE
     holding record;
@@ -59,8 +60,11 @@ BEGIN
                 UNION ALL
                 SELECT NULL, 'SWITCH', NULL, ratio, NULL, switched_at FROM price_adjustments
                 WHERE ticker = holding.ticker AND to_version = 'PRICING-2'
+                UNION ALL
+                SELECT NULL, 'SCALE', NULL, new_price / old_price, NULL, switched_at FROM price_adjustments
+                WHERE ticker = holding.ticker AND to_version <> 'PRICING-2'
             ) steps
-            ORDER BY at, action <> 'SWITCH', action, id
+            ORDER BY at, action NOT IN ('SWITCH', 'SCALE'), action, id
         LOOP
             IF step.action = 'SWITCH' THEN
                 IF held > 0 THEN
@@ -68,6 +72,9 @@ BEGIN
                     b := 0;
                     IF NOT old_buy THEN scales[n] := step.price; END IF;
                 END IF;
+            ELSIF step.action = 'SCALE' THEN
+                a := a * step.price;
+                b := b * step.price;
             ELSIF step.action = 'BUY' THEN
                 IF held = 0 THEN
                     n := n + 1;
