@@ -22,6 +22,7 @@ export interface AssetMetrics {
   pushed_at?: string | null;
   priced_at?: string | null;
   description?: string | null;
+  is_active?: boolean | null;
 }
 
 // multiplier in [0.70, 1.00] from whole days since the last push, same as the ledger

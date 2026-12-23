@@ -363,6 +363,9 @@ export default function ListingPage(props: PageProps) {
   // each metric's contribution, less capped issue drag, times recency
   const valuation = asset ? deriveValuation(asset, currentPrice) : null;
 
+  // a listing whose repo went away or lost its name to another one. it can only be sold
+  const inactive = listed === true && asset?.is_active === false;
+
   return (
     <div className="flex-1 pb-20">
       <main className="mx-auto w-full max-w-[64rem] px-5 py-8 sm:px-8 sm:py-10">
@@ -627,7 +630,7 @@ export default function ListingPage(props: PageProps) {
               <div className="grid grid-cols-2 gap-2 border-t border-rule p-4">
                 <button
                   onClick={() => openTicket("BUY")}
-                  disabled={listed !== true || processing !== null}
+                  disabled={listed !== true || inactive || processing !== null}
                   className="ctl ctl-primary"
                 >
                   {processing === "BUY" ? ORDER.routing : ORDER.buy}
@@ -646,7 +649,8 @@ export default function ListingPage(props: PageProps) {
             </Panel>
             )}
 
-            {userId && ownedShares === 0 && listed === true && (
+            {inactive && <Notice className="mt-5">{LISTING.inactive}</Notice>}
+            {userId && ownedShares === 0 && listed === true && !inactive && (
               <Notice className="mt-5">{ORDER.noPosition} Buy to open one.</Notice>
             )}
             {positionValue !== null && ownedShares > 0 && (

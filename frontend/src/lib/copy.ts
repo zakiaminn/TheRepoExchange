@@ -117,6 +117,8 @@ export const LISTING = {
   signIn: "Sign in to add it.",
   visitor: "Anyone can read a listing. Trading needs an account, which starts with $100,000 of simulated cash.",
   chartPending: "The chart starts with the next hourly price.",
+  inactive:
+    "This listing isn't being priced, because its repository is no longer public under this name. Shares can still be sold at the last price, but not bought.",
   adjusted: (date: string, ratio: string) =>
     `Prices before ${date} came from the previous formula. They're scaled by ${ratio}, this listing's price change when the current one came in.`,
 } as const;
