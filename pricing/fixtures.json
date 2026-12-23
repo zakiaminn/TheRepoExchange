@@ -1,47 +1,168 @@
 {
-  "version": "PRICING-2",
-  "note": "Shared pricing cases. ledger/pricing.js, data-engine/pricing.py and frontend/src/lib/pricing.ts are each tested against every expected value here. `now` fixes the clock so the recency cases are deterministic. Open PRs and open issues count as ln(1 + n).",
-  "now": "2026-09-10T00:00:00Z",
+  "version": "PRICING-3",
+  "note": "Shared pricing cases. ledger/pricing.js, data-engine/pricing.py and frontend/src/lib/pricing.ts are each tested against every expected value here. `cases` are prices. `pastStars` are star counts from 1 or 7 days earlier, worked out from the readings around that moment.",
   "cases": [
     {
-      "name": "explicit metrics, no recency",
-      "input": { "stars": 40000, "forks": 6000, "watchers": 1200, "openIssues": 900, "openPrs": 80, "pushedAt": null },
-      "expected": 162.59
+      "name": "typical repo gaining 0.7% a week",
+      "input": { "stars": 17000, "forks": 2000, "watchers": 80, "openIssues": 55, "openPrs": 33, "starsDayAgo": 16983, "starsWeekAgo": 16881 },
+      "expected": 48.19
     },
     {
-      "name": "few open prs and issues",
-      "input": { "stars": 10000, "forks": 500, "watchers": 300, "openIssues": 10, "openPrs": 20, "pushedAt": null },
-      "expected": 35.65
+      "name": "the readme example, gaining 1% a week",
+      "input": { "stars": 10000, "forks": 500, "watchers": 300, "openIssues": 10, "openPrs": 20, "starsDayAgo": 9986, "starsWeekAgo": 9900 },
+      "expected": 39.47
     },
     {
-      "name": "watchers and open-PR count missing -> estimated",
-      "input": { "stars": 10000, "forks": 0, "watchers": null, "openIssues": 100, "openPrs": null, "pushedAt": null },
-      "expected": 28.32
+      "name": "large repo growing slowly",
+      "input": { "stars": 251606, "forks": 51000, "watchers": 6700, "openIssues": 800, "openPrs": 300, "starsDayAgo": 251580, "starsWeekAgo": 251423 },
+      "expected": 1013.72
     },
     {
-      "name": "recency in the linear band (120 whole days since push)",
-      "input": { "stars": 40000, "forks": 6000, "watchers": 1200, "openIssues": 900, "openPrs": 80, "pushedAt": "2026-05-13T00:00:00Z" },
-      "expected": 149.49
+      "name": "the same totals with no growth",
+      "input": { "stars": 251606, "forks": 51000, "watchers": 6700, "openIssues": 800, "openPrs": 300, "starsDayAgo": 251606, "starsWeekAgo": 251606 },
+      "expected": 990.56
     },
     {
-      "name": "recency clamped to its 0.70 floor (>= 365 days since push)",
-      "input": { "stars": 1000, "forks": 0, "watchers": 0, "openIssues": 0, "openPrs": 0, "pushedAt": "2023-01-01T00:00:00Z" },
-      "expected": 4.20
+      "name": "a repo that takes off: a fifth of its stars came in the last week, half of those today",
+      "input": { "stars": 24000, "forks": 1200, "watchers": 150, "openIssues": 60, "openPrs": 25, "starsDayAgo": 21600, "starsWeekAgo": 19200 },
+      "expected": 93.08
     },
     {
-      "name": "heavy open prs, log-scaled so they add a few dollars",
-      "input": { "stars": 96000, "forks": 3900, "watchers": 1100, "openIssues": 5000, "openPrs": 5746, "pushedAt": null },
-      "expected": 195.14
+      "name": "last day slower than the week",
+      "input": { "stars": 24000, "forks": 1200, "watchers": 150, "openIssues": 60, "openPrs": 25, "starsDayAgo": 23900, "starsWeekAgo": 19200 },
+      "expected": 83.15
     },
     {
-      "name": "small repo, no open prs or issues",
-      "input": { "stars": 12, "forks": 1, "watchers": 1, "openIssues": 0, "openPrs": 0, "pushedAt": null },
-      "expected": 5.07
+      "name": "last day faster than the week",
+      "input": { "stars": 24000, "forks": 1200, "watchers": 150, "openIssues": 60, "openPrs": 25, "starsDayAgo": 22000, "starsWeekAgo": 21800 },
+      "expected": 87.36
+    },
+    {
+      "name": "losing stars counts as no growth",
+      "input": { "stars": 20000, "forks": 900, "watchers": 100, "openIssues": 40, "openPrs": 12, "starsDayAgo": 20150, "starsWeekAgo": 20700 },
+      "expected": 34.07
+    },
+    {
+      "name": "a loss over the week outweighs a gain today",
+      "input": { "stars": 20000, "forks": 900, "watchers": 100, "openIssues": 40, "openPrs": 12, "starsDayAgo": 19990, "starsWeekAgo": 20700 },
+      "expected": 34.07
+    },
+    {
+      "name": "a gain over the week outlasts a loss today",
+      "input": { "stars": 20000, "forks": 900, "watchers": 100, "openIssues": 40, "openPrs": 12, "starsDayAgo": 20020, "starsWeekAgo": 19500 },
+      "expected": 45.35
+    },
+    {
+      "name": "every star came in the last day, capped at 100% a week",
+      "input": { "stars": 8000, "forks": 300, "watchers": 60, "openIssues": 20, "openPrs": 8, "starsDayAgo": 0, "starsWeekAgo": 0 },
+      "expected": 41.47
+    },
+    {
+      "name": "small repo: growth is measured against 5,000 stars",
+      "input": { "stars": 500, "forks": 20, "watchers": 5, "openIssues": 3, "openPrs": 1, "starsDayAgo": 490, "starsWeekAgo": 400 },
+      "expected": 6.38
+    },
+    {
+      "name": "4,999 stars and one at 5,000",
+      "input": { "stars": 4999, "forks": 0, "watchers": 0, "openIssues": 0, "openPrs": 0, "starsDayAgo": 4992, "starsWeekAgo": 4949 },
+      "expected": 11.07
+    },
+    {
+      "name": "5,000 stars",
+      "input": { "stars": 5000, "forks": 0, "watchers": 0, "openIssues": 0, "openPrs": 0, "starsDayAgo": 4993, "starsWeekAgo": 4950 },
+      "expected": 11.07
+    },
+    {
+      "name": "small repo, no open prs or issues, no growth",
+      "input": { "stars": 12, "forks": 1, "watchers": 1, "openIssues": 0, "openPrs": 0, "starsDayAgo": 12, "starsWeekAgo": 12 },
+      "expected": 4.56
     },
     {
       "name": "tiny repo, issue-drag cap binds",
-      "input": { "stars": 0, "forks": 0, "watchers": 0, "openIssues": 1000, "openPrs": 0, "pushedAt": null },
-      "expected": 2.00
+      "input": { "stars": 0, "forks": 0, "watchers": 0, "openIssues": 1000, "openPrs": 0, "starsDayAgo": 0, "starsWeekAgo": 0 },
+      "expected": 1.80
+    },
+    {
+      "name": "issue-drag cap binds and ten stars arrive in a day",
+      "input": { "stars": 10, "forks": 0, "watchers": 0, "openIssues": 1000, "openPrs": 0, "starsDayAgo": 0, "starsWeekAgo": 0 },
+      "expected": 2.05
+    },
+    {
+      "name": "heavy open prs, log-scaled so they add a few dollars",
+      "input": { "stars": 96000, "forks": 3900, "watchers": 1100, "openIssues": 5000, "openPrs": 5746, "starsDayAgo": 95900, "starsWeekAgo": 95300 },
+      "expected": 207.68
+    },
+    {
+      "name": "watchers and open-PR count missing -> estimated",
+      "input": { "stars": 10000, "forks": 0, "watchers": null, "openIssues": 100, "openPrs": null, "starsDayAgo": 10000, "starsWeekAgo": 10000 },
+      "expected": 25.49
+    },
+    {
+      "name": "past counts missing -> no growth",
+      "input": { "stars": 10000, "forks": 500, "watchers": 300, "openIssues": 10, "openPrs": 20, "starsDayAgo": null, "starsWeekAgo": null },
+      "expected": 32.08
+    }
+  ],
+  "pastStars": [
+    {
+      "name": "the last reading before the moment, 40 minutes earlier",
+      "input": { "days": 7, "now": { "at": "2026-12-23T14:00:00Z", "stars": 5200 }, "before": { "at": "2026-12-16T13:20:00Z", "stars": 5000 }, "after": { "at": "2026-12-16T14:20:00Z", "stars": 5010 }, "created": "2020-01-01T00:00:00Z" },
+      "expected": 5000
+    },
+    {
+      "name": "a reading exactly at the moment",
+      "input": { "days": 1, "now": { "at": "2026-12-23T14:00:00Z", "stars": 5200 }, "before": { "at": "2026-12-22T14:00:00Z", "stars": 5150 }, "after": { "at": "2026-12-22T15:00:00Z", "stars": 5160 }, "created": null },
+      "expected": 5150
+    },
+    {
+      "name": "three hours before is still a single reading",
+      "input": { "days": 1, "now": { "at": "2026-12-23T14:00:00Z", "stars": 5200 }, "before": { "at": "2026-12-22T11:00:00Z", "stars": 5100 }, "after": { "at": "2026-12-22T17:00:00Z", "stars": 5160 }, "created": null },
+      "expected": 5100
+    },
+    {
+      "name": "a gap: 40 days into the 44 days between two readings",
+      "input": { "days": 7, "now": { "at": "2026-11-14T00:00:00Z", "stars": 9000 }, "before": { "at": "2026-09-28T00:00:00Z", "stars": 4400 }, "after": { "at": "2026-11-11T00:00:00Z", "stars": 8800 }, "created": "2026-01-01T00:00:00Z" },
+      "expected": 8400
+    },
+    {
+      "name": "a gap that reaches up to now",
+      "input": { "days": 7, "now": { "at": "2026-11-10T00:00:00Z", "stars": 8800 }, "before": { "at": "2026-09-27T00:00:00Z", "stars": 4400 }, "after": null, "created": null },
+      "expected": 8100
+    },
+    {
+      "name": "stars lost across a gap",
+      "input": { "days": 1, "now": { "at": "2026-11-10T00:00:00Z", "stars": 900 }, "before": { "at": "2026-11-06T00:00:00Z", "stars": 1000 }, "after": null, "created": null },
+      "expected": 925
+    },
+    {
+      "name": "a new listing: its average since it was created 100 days ago",
+      "input": { "days": 7, "now": { "at": "2026-12-23T00:00:00Z", "stars": 10000 }, "before": null, "after": null, "created": "2026-09-14T00:00:00Z" },
+      "expected": 9300
+    },
+    {
+      "name": "listed three days ago: the average up to the first reading",
+      "input": { "days": 7, "now": { "at": "2026-12-23T00:00:00Z", "stars": 10000 }, "before": null, "after": { "at": "2026-12-20T00:00:00Z", "stars": 9700 }, "created": "2026-09-14T00:00:00Z" },
+      "expected": 9300
+    },
+    {
+      "name": "created less than a week ago",
+      "input": { "days": 7, "now": { "at": "2026-12-23T00:00:00Z", "stars": 10000 }, "before": null, "after": null, "created": "2026-12-20T00:00:00Z" },
+      "expected": 0
+    },
+    {
+      "name": "created after the moment, with a reading since",
+      "input": { "days": 1, "now": { "at": "2026-12-23T12:00:00Z", "stars": 300 }, "before": null, "after": { "at": "2026-12-23T06:00:00Z", "stars": 200 }, "created": "2026-12-23T00:00:00Z" },
+      "expected": 0
+    },
+    {
+      "name": "half a star rounds up",
+      "input": { "days": 1, "now": { "at": "2026-12-23T00:00:00Z", "stars": 5 }, "before": { "at": "2026-12-21T00:00:00Z", "stars": 0 }, "after": null, "created": null },
+      "expected": 3
+    },
+    {
+      "name": "nothing to go on",
+      "input": { "days": 7, "now": { "at": "2026-12-23T00:00:00Z", "stars": 10000 }, "before": null, "after": null, "created": null },
+      "expected": null
     }
   ]
 }

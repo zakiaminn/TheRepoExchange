@@ -9,11 +9,12 @@ import { Toast, ToastMessage } from "@/components/Toast";
 import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
 import { SectionRule, Panel, Notice, Skeleton, Delta, Segmented } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
+import { Valuation } from "@/components/Valuation";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { usd, count, countCompact, change, toneClass } from "@/lib/format";
 import { SECTIONS, LABELS, ERROR, ORDER, NAV, LISTING, AUTH } from "@/lib/copy";
-import { deriveValuation, type AssetMetrics } from "@/lib/pricing";
-import type { HoldingRow, HistoryPoint, HistoryResponse } from "@/lib/api";
+import { deriveValuation, type AssetMetrics, type PastReadings } from "@/lib/pricing";
+import type { Adjustment, HoldingRow, HistoryPoint, HistoryResponse } from "@/lib/api";
 
 interface PageProps {
   params: Promise<{ owner: string; repo: string }>;
@@ -61,9 +62,10 @@ export default function ListingPage(props: PageProps) {
   const [adding, setAdding] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [unavailable, setUnavailable] = useState(false);
-  // days whose price was scaled from the previous formula, and the ratio used
-  const [adjustedDays, setAdjustedDays] = useState<Set<number>>(new Set());
-  const [adjustment, setAdjustment] = useState<HistoryResponse["adjustment"]>(null);
+  // how many changes of formula each day's price was scaled for, and those changes
+  const [scaledDays, setScaledDays] = useState<Map<number, number>>(new Map());
+  const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
+  const [readings, setReadings] = useState<PastReadings[]>([]);
 
   const isDark = usePrefersDark();
   const supabase = createClient();
@@ -139,10 +141,11 @@ export default function ListingPage(props: PageProps) {
           setUnavailable(true);
           return;
         }
-        const data: HistoryResponse & { asset: AssetMetrics } = await res.json();
+        const data: HistoryResponse = await res.json();
         setUnavailable(false);
         setError(null);
         setAsset(data.asset);
+        setReadings(data.readings ?? []);
         setCurrentPrice(Number(data.asset.current_price));
         setListed(true);
 
@@ -150,15 +153,14 @@ export default function ListingPage(props: PageProps) {
           // dedupe on the unix timestamp in case the engine ever emits two
           // points for one day, then sort so the series draws left to right
           const byTime = new Map<number, number>();
-          const adjusted = new Set<number>();
+          const scaled = new Map<number, number>();
           data.history.forEach((item: HistoryPoint) => {
             const t = Math.floor(new Date(item.time).getTime() / 1000);
             byTime.set(t, item.value);
-            if (item.adjusted) adjusted.add(t);
-            else adjusted.delete(t);
+            scaled.set(t, item.scaled ?? 0);
           });
-          setAdjustedDays(adjusted);
-          setAdjustment(data.adjustment ?? null);
+          setScaledDays(scaled);
+          setAdjustments(data.adjustments ?? []);
           const series = Array.from(byTime.entries())
             .map(([time, value]) => ({ time: time as Time, value }))
             .sort((a, b) => (a.time as number) - (b.time as number));
@@ -222,9 +224,9 @@ export default function ListingPage(props: PageProps) {
       low: values.length ? Math.min(...values) : null,
       delta: values.length > 1 ? change(values[0], values[values.length - 1]) : null,
       observations: data.length,
-      adjusted: data.some((p) => adjustedDays.has(p.time as number)),
+      scaled: Math.max(0, ...data.map((p) => scaledDays.get(p.time as number) ?? 0)),
     };
-  }, [history, range, adjustedDays]);
+  }, [history, range, scaledDays]);
 
   // the chart gets rebuilt from scratch when the theme changes, since lightweight-charts
   // doesn't restyle an existing instance cleanly
@@ -362,9 +364,14 @@ export default function ListingPage(props: PageProps) {
   const positionPnl =
     currentPrice !== null && avgPrice !== null ? (currentPrice - avgPrice) * ownedShares : null;
 
-  // rebuilds the mark from the stored public metrics for the valuation panel: base plus
-  // each metric's contribution, less capped issue drag, times recency
-  const valuation = asset ? deriveValuation(asset, currentPrice) : null;
+  // the price, worked out again from the numbers it came from
+  const valuation = asset ? deriveValuation(asset, readings, currentPrice) : null;
+
+  // the changes of formula that prices in view were scaled for, dated in utc like the readme
+  const scaledFor = adjustments.slice(0, view.scaled).map((a) => ({
+    date: `${new Date(a.switchedAt).getUTCDate()} ${new Date(a.switchedAt).toLocaleString("en-US", { month: "short", timeZone: "UTC" })}`,
+    ratio: `×${a.ratio.toFixed(4)}`,
+  }));
 
   // a listing whose repo went away or lost its name to another one. it can only be sold
   const inactive = listed === true && asset?.is_active === false;
@@ -487,102 +494,16 @@ export default function ListingPage(props: PageProps) {
                   ))}
                 </dl>
               )}
-              {listed === true && view.adjusted && adjustment && (
-                <p className="ref mt-3 block leading-relaxed">
-                  {LISTING.adjusted(
-                    // the switch day in utc, the same date the readme gives
-                    `${new Date(adjustment.switchedAt).getUTCDate()} ${new Date(adjustment.switchedAt).toLocaleString("en-US", { month: "short", timeZone: "UTC" })}`,
-                    `×${adjustment.ratio.toFixed(4)}`
-                  )}
-                </p>
+              {listed === true && scaledFor.length > 0 && (
+                <p className="mt-3 text-[12px] leading-relaxed text-ink-3">{LISTING.adjusted(scaledFor)}</p>
               )}
             </section>
 
-            {/* valuation breakdown: the mark, rebuilt from public numbers */}
-            {listed === true && valuation && (
+            {/* how the price is worked out */}
+            {listed === true && asset && valuation && (
               <section className="mt-12">
                 <SectionRule label={SECTIONS.valuation} className="mb-5" />
-                <Panel>
-                  {/* base listing */}
-                  <div className="flex items-baseline justify-between gap-4 px-4 py-3 sm:px-6">
-                    <span className="label label-ink">Base listing</span>
-                    <span className="figure text-[13px] text-pos">+{usd(valuation.base)}</span>
-                  </div>
-
-                  {/* each metric's contribution */}
-                  {valuation.lines.map((l) => (
-                    <div
-                      key={l.key}
-                      className="flex items-baseline justify-between gap-4 border-t border-rule px-4 py-3 sm:px-6"
-                    >
-                      <div className="flex items-baseline gap-2 min-w-0">
-                        <span className="label label-ink">{l.label}</span>
-                        <span className="figure text-[12px] text-ink-3">{countCompact(l.count)}</span>
-                      </div>
-                      <div className="flex items-baseline gap-3">
-                        <span className="ref hidden sm:block">
-                          {l.log ? "ln(1 + n) " : ""}× ${l.unit < 1 ? l.unit.toFixed(3) : l.unit.toFixed(2)}
-                        </span>
-                        <span className="figure text-[13px] text-pos">+{usd(l.contrib)}</span>
-                      </div>
-                    </div>
-                  ))}
-
-                  {/* gross subtotal */}
-                  <div className="flex items-baseline justify-between gap-4 border-t border-rule-2 px-4 py-3 sm:px-6">
-                    <span className="label label-ink">Gross</span>
-                    <span className="figure text-[13px] text-ink">{usd(valuation.gross)}</span>
-                  </div>
-
-                  {/* issue drag, capped at 60% of gross */}
-                  <div className="flex items-baseline justify-between gap-4 border-t border-rule px-4 py-3 sm:px-6">
-                    <div className="flex items-baseline gap-2 min-w-0">
-                      <span className="label label-ink">Open issues</span>
-                      <span className="figure text-[12px] text-ink-3">{countCompact(valuation.drag.count)}</span>
-                      {valuation.drag.capped && (
-                        <span className="ref hidden sm:block">drag capped at 60% of gross</span>
-                      )}
-                    </div>
-                    <div className="flex items-baseline gap-3">
-                      <span className="ref hidden sm:block">
-                        {valuation.drag.log ? "ln(1 + n) " : ""}× ${valuation.drag.unit.toFixed(2)}
-                      </span>
-                      <span className="figure text-[13px] text-neg">−{usd(valuation.drag.applied)}</span>
-                    </div>
-                  </div>
-
-                  {/* recency multiplier */}
-                  {valuation.recency && (
-                    <div className="flex items-baseline justify-between gap-4 border-t border-rule px-4 py-3 sm:px-6">
-                      <div className="flex items-baseline gap-2 min-w-0">
-                        <span className="label label-ink">Recency</span>
-                        <span className="ref hidden sm:block">
-                          {valuation.recency.implied
-                            ? "implied, push time not stored yet"
-                            : `pushed ${valuation.recency.days} days before pricing`}
-                        </span>
-                      </div>
-                      <span className="figure text-[13px] text-ink">
-                        × {valuation.recency.factor.toFixed(4)}
-                      </span>
-                    </div>
-                  )}
-
-                  {/* mark */}
-                  <div className="flex items-baseline justify-between gap-4 border-t border-rule-2 px-4 py-3 sm:px-6">
-                    <span className="label label-ink">Mark</span>
-                    <span className="figure text-base text-ink">
-                      {currentPrice !== null ? usd(currentPrice) : "-"}
-                    </span>
-                  </div>
-                </Panel>
-                <p className="ref mt-3 block leading-relaxed">
-                  {valuation.reconciles === false
-                    ? "This doesn't add up to the mark because the mark came from an earlier version of the formula."
-                    : valuation.recency?.implied
-                    ? "Base, plus each metric’s contribution, less capped issue drag, aged by recency. Every line is rebuilt from the repository’s public numbers. The recency factor is backed out of the mark until push time is stored; once it is, this line shows the exact age. Reconciles to the mark."
-                    : "Base, plus each metric’s contribution, less capped issue drag, then aged by how recently the repo was pushed. Every line is rebuilt from the repository’s public numbers and adds up exactly to the mark."}
-                </p>
+                <Valuation asset={asset} valuation={valuation} mark={currentPrice} />
               </section>
             )}
           </div>

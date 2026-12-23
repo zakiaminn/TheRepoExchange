@@ -2,6 +2,7 @@
 
 import { DEMO_DAYS, DEMO_LISTINGS } from "./demo";
 import { count, plural, usd } from "./format";
+import { DAY_WEIGHT, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT } from "./pricing";
 import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
 
 export const BRAND = {
@@ -121,8 +122,42 @@ export const LISTING = {
   chartPending: "The chart starts with the next hourly price.",
   inactive:
     "This listing isn't being priced, because its repository is no longer public under this name. Shares can still be sold at the last price, but not bought.",
-  adjusted: (date: string, ratio: string) =>
-    `Prices before ${date} came from the previous formula. They're scaled by ${ratio}, this listing's price change when the current one came in.`,
+  // the changes of formula that the prices on the chart were scaled for, newest first
+  adjusted: ([last, earlier]: { date: string; ratio: string }[]) =>
+    earlier
+      ? `Prices before ${last.date} came from earlier formulas. They're scaled by ${last.ratio}, this listing's price change when the current one came in. Prices before ${earlier.date} are also scaled by ${earlier.ratio}, for the change that day.`
+      : `Prices before ${last.date} came from an earlier formula. They're scaled by ${last.ratio}, this listing's price change when the formula changed.`,
+} as const;
+
+// the worked-out price on a listing's page, line by line
+type PastStars = { stars: string; at: string };
+export const VALUATION = {
+  base: "Base listing",
+  gross: "Gross",
+  issues: "Open issues",
+  capped: `capped at ${ISSUE_DRAG_CAP * 100}% of gross`,
+  size: "Size",
+  weekAgo: "Stars 7 days before",
+  dayAgo: "Stars 1 day before",
+  growth: "Growth",
+  // where an earlier star count comes from
+  reading: (at: string) => `TRX's own reading, ${at}.`,
+  line: (at: string, from: PastStars, to: PastStars) =>
+    `TRX has no reading from the 3 hours before ${at}. This is on a straight line from ${from.stars} on ${from.at} to ${to.stars} on ${to.at}.`,
+  created: (at: string, created: string, to: PastStars) =>
+    `TRX has no reading from before ${at}. This is on a straight line from 0 when the repository was created, ${created}, to ${to.stars} on ${to.at}.`,
+  notCreated: (created: string) => `The repository was created after that, ${created}.`,
+  pace: (week: string, day: string, pace: string) =>
+    `${WEEK_WEIGHT} × ${week} in 7 days and ${DAY_WEIGHT} × 7 × ${day} in the last day come to ${pace} stars a week.`,
+  percent: (percent: string, stars: string) => `That's ${percent}% of its ${stars} stars.`,
+  percentSmall: (percent: string) =>
+    `That's ${percent}% of ${count(GROWTH_MIN_STARS)}, which is what repositories with fewer stars are measured against.`,
+  percentCapped: `That's more than ${GROWTH_CAP}% a week, the most that counts.`,
+  falling: "A repository that's losing stars counts as not growing.",
+  note: (at: string) =>
+    `Stars, forks, watchers, issues and pull requests are GitHub's public numbers at ${at}. The two earlier star counts come from TRX's own hourly readings where it has them, because a repository's page on GitHub only shows the current count. The lines add up to the mark.`,
+  older: "This doesn't add up to the mark because the mark came from an earlier version of the formula.",
+  noReadings: "This doesn't add up to the mark because the star counts it was worked out with aren't on record.",
 } as const;
 
 // section headings across the product

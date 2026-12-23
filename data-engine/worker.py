@@ -10,7 +10,9 @@ import psycopg2
 from psycopg2.extras import execute_batch
 from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
-from pricing import compute_price, PRICING_VERSION
+from pricing import compute_price, past_stars, PRICING_VERSION
+from readings import past_counts
+from switch_pricing import switch_listing
 
 # basic logging setup so we get timestamps and log levels instead of just print statements everywhere
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -194,8 +196,14 @@ def fetch_repo_metrics(ticker):
     }
 
 
-def price_of(m):
-    return compute_price(m["stars"], m["forks"], m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"])
+def created_on(m):
+    """when a repo was created, or None if github didn't say."""
+    return datetime.fromisoformat(m["created_at"]) if m["created_at"] else None
+
+
+def price_of(m, stars_day_ago, stars_week_ago):
+    return compute_price(m["stars"], m["forks"], m["watchers"], m["open_issues"], m["open_prs"],
+                         stars_day_ago, stars_week_ago)
 
 
 def get_db_connection():
@@ -282,20 +290,28 @@ def fetch_repositories_for_category(category_name: str, query: str) -> list:
     return response.json().get("items", [])
 
 
-def record_price(cursor, ticker, m, current_price, priced_at):
-    """writes a fresh price and its inputs onto the listing, plus a history point that also
-    carries the star count calls are settled against. a listing that isn't new any more moves
-    to "more repos". running it again with the same priced_at doesn't add a second point."""
+def record_price(cursor, ticker, m, priced_at):
+    """prices a listing and writes the price and its inputs onto it, plus a history point that
+    also carries the star count calls are settled against. a listing still on the older formula
+    is moved to this one first, with the people holding it. one that isn't new any more moves to
+    "more repos". running it again with the same priced_at doesn't add a second point."""
+    created = created_on(m)
+    switch_listing(cursor, ticker, created=created, now=True)
+    stars_day_ago, stars_week_ago = past_counts(cursor, ticker, priced_at, m["stars"], created)
+    current_price = price_of(m, stars_day_ago, stars_week_ago)
     cursor.execute(
         """
         UPDATE repositories SET
             current_price = %s,
             raw_stars = %s,
+            stars_day_ago = %s,
+            stars_week_ago = %s,
             raw_forks = %s,
             raw_watchers = %s,
             raw_open_issues = %s,
             raw_open_prs = %s,
             pushed_at = %s,
+            repo_created_at = %s,
             priced_at = %s,
             pricing_version = %s,
             github_node_id = %s,
@@ -304,8 +320,9 @@ def record_price(cursor, ticker, m, current_price, priced_at):
             is_active = TRUE
         WHERE ticker = %s;
         """,
-        (current_price, m["stars"], m["forks"], m["watchers"], m["open_issues"], m["open_prs"],
-         m["pushed_at"], priced_at, PRICING_VERSION, m["node_id"], m["name"],
+        (current_price, m["stars"], stars_day_ago, stars_week_ago, m["forks"], m["watchers"],
+         m["open_issues"], m["open_prs"], m["pushed_at"], created, priced_at, PRICING_VERSION,
+         m["node_id"], m["name"],
          NEW_REPOS, is_new(m["created_at"]), MORE_REPOS, ticker),
     )
     cursor.execute(
@@ -363,7 +380,7 @@ def update_known_assets(db) -> tuple:
             elif m is None:
                 logger.error(f"Skipping {ticker} this pass, GitHub couldn't be reached.")
             else:
-                db.run(record_price, ticker, m, price_of(m), datetime.now(timezone.utc))
+                db.run(record_price, ticker, m, datetime.now(timezone.utc))
                 logger.info(f"Updated known asset {ticker} (Stars: {m['stars']}).")
         except psycopg2.Error as e:
             # something about this repo's data, so the rest still get priced
@@ -391,21 +408,27 @@ def save_new_repositories(cursor, category_name, records, promoted, priced_at):
     )
 
     for ticker, m in records:
-        current_price = price_of(m)
+        # there are no readings yet, so both past counts come from the repo's average since it
+        # was created
+        created = created_on(m)
+        stars_day_ago, stars_week_ago = (
+            past_stars(days, (priced_at, m["stars"]), created=created) for days in (1, 7))
+        current_price = price_of(m, stars_day_ago, stars_week_ago)
         # on conflict covers the same repo turning up in two categories in one run, and a
         # transaction that runs again after its commit went through
         cursor.execute(
             """
             INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
-                                      raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                      pushed_at, priced_at, is_active, source, pricing_version,
+                                      stars_day_ago, stars_week_ago, raw_forks, raw_watchers,
+                                      raw_open_issues, raw_open_prs, pushed_at, repo_created_at,
+                                      priced_at, is_active, source, pricing_version,
                                       github_node_id, github_name)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s, %s, %s)
             ON CONFLICT (ticker) DO NOTHING
             """,
-            (ticker, current_price, m["description"], category_name, m["stars"], m["forks"],
-             m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"], priced_at, PRICING_VERSION,
-             m["node_id"], m["name"]),
+            (ticker, current_price, m["description"], category_name, m["stars"], stars_day_ago,
+             stars_week_ago, m["forks"], m["watchers"], m["open_issues"], m["open_prs"],
+             m["pushed_at"], created, priced_at, PRICING_VERSION, m["node_id"], m["name"]),
         )
         if cursor.rowcount == 1:
             # a new listing starts with a single real price point and the chart fills in from

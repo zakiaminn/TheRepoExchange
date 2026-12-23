@@ -14,6 +14,7 @@ const http = require('http');
 const path = require('path');
 const { setTimeout: sleep } = require('timers/promises');
 const { Client, Pool } = require('pg');
+const { PRICING_VERSION } = require('../pricing');
 
 const DEFAULT_URL = 'postgres://postgres@localhost:55432/postgres';
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
@@ -235,20 +236,24 @@ async function startLedger() {
 
     // lists a repo. the defaults are an active main listing that hasn't been priced yet
     async function addRepo(ticker, repo = {}) {
-        const { price = 10, stars = 5000, source = 'worker', active = true, category = 'Rust and C++', nodeId = null, name = ticker } = repo;
+        const {
+            price = 10, stars = 5000, source = 'worker', active = true, category = 'Rust and C++', nodeId = null,
+            name = ticker, version = PRICING_VERSION,
+        } = repo;
         await db.query(
             `INSERT INTO repositories (ticker, current_price, raw_stars, source, is_active, category,
                                        github_node_id, github_name, pricing_version)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PRICING-2')`,
-            [ticker, price, stars, source, active, category, nodeId, name]
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+            [ticker, price, stars, source, active, category, nodeId, name, version]
         );
     }
 
     // puts a repo on github under its name, and under any old names that lead to it
-    function onGitHub(name, { nodeId, stars = 0, oldNames = [] }) {
+    function onGitHub(name, { nodeId, stars = 0, daysOld = 1000, oldNames = [] }) {
         const repo = {
             full_name: name, node_id: nodeId, stargazers_count: stars, forks_count: 0, subscribers_count: 0,
             open_issues_count: 0, pushed_at: new Date().toISOString(), language: 'Go', private: false,
+            created_at: new Date(Date.now() - daysOld * 24 * 3600_000).toISOString(),
         };
         for (const known of [name, ...oldNames]) github.set(known, repo);
     }

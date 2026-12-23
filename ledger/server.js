@@ -72,9 +72,11 @@ const money = (n) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigi
 
 // the pricing formula is in ./pricing.js. the ledger only prices a repo itself when someone
 // adds one to their own listings, and it uses the same inputs the worker does
-const { computePrice, PRICING_VERSION } = require('./pricing');
-// older prices scaled to the current formula by data-engine/backfill.py
-const ADJUSTED_VERSION = `${PRICING_VERSION}-adjusted`;
+const { computePrice, pastStars, PRICING_VERSION } = require('./pricing');
+// the formula before it, and prices from the one before that, which data-engine/backfill.py
+// scaled to PRICING-2
+const PREVIOUS_VERSION = 'PRICING-2';
+const ADJUSTED_VERSION = 'PRICING-2-adjusted';
 const calls = require('./calls');
 const limits = require('./limits');
 const { totals } = require('./account');
@@ -208,10 +210,15 @@ const verifyAuth = async (req, res, next) => {
 };
 
 // finds a listing however the ticker was typed. returns the row or null
-async function findRepo(db, ticker, columns = 'ticker') {
-    const res = await db.query(`SELECT ${columns} FROM repositories WHERE lower(ticker) = lower($1)`, [ticker]);
+async function findRepo(db, ticker, columns = 'ticker', lock = '') {
+    const res = await db.query(`SELECT ${columns} FROM repositories WHERE lower(ticker) = lower($1) ${lock}`, [ticker]);
     return res.rows[0] || null;
 }
+
+// the same for an order, which keeps the row until it's done. the price can't change while the
+// order fills, so a holding's average price and its listing are always on the same formula (see
+// data-engine/switch_pricing.py)
+const findRepoToTrade = (client, ticker, columns) => findRepo(client, ticker, columns, 'FOR SHARE');
 
 // finds an active listing by github's id for the repo, which stays the same through a rename.
 // main listings come first. returns the row or null
@@ -275,7 +282,7 @@ async function limitUsage(db, userId, { ticker, stars }) {
 // the user's row so two trades can't race each other, and updates three tables. every purchase
 // goes through this. returns the fill
 async function buyShares(client, userId, { ticker, shares, expectedPrice }) {
-    const stock = await findRepo(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
+    const stock = await findRepoToTrade(client, ticker, 'ticker, current_price, raw_stars, source, is_active');
     if (!stock || stock.is_active !== true) throw new TradeError("Not listed.", 404);
     const price = Number(stock.current_price);
     checkSlippage(price, expectedPrice);
@@ -373,7 +380,7 @@ app.post('/api/sell', authGate, verifyAuth, tradeLimiter, async (req, res) => {
         const { ticker, shares, expectedPrice } = readOrder(req.body);
 
         const fill = await runInTransaction(async (client) => {
-            const stock = await findRepo(client, ticker, 'ticker, current_price');
+            const stock = await findRepoToTrade(client, ticker, 'ticker, current_price');
             if (!stock) throw new TradeError("Not listed.", 404);
             const price = Number(stock.current_price);
             checkSlippage(price, expectedPrice);
@@ -760,10 +767,38 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
     }
 });
 
-// price history for the chart on the asset page, plus the metrics behind the current price.
-// public and read-only. prices come from the current formula, plus older prices scaled to it,
-// which are marked `adjusted` and come with the ratio they were scaled by. the chart draws one
-// point per day, so this sends the last price of each day
+// the star readings on either side of the moments a day and a week before a listing was priced.
+// the two past counts in its price come from these (see pastStars in ./pricing.js)
+async function readingsBefore(db, ticker) {
+    const res = await db.query(
+        `SELECT d.days, b.created_at AS before_at, b.stars AS before_stars,
+                a.created_at AS after_at, a.stars AS after_stars
+         FROM repositories r CROSS JOIN (VALUES (1), (7)) AS d (days)
+         LEFT JOIN LATERAL (
+            SELECT created_at, stars FROM price_history
+            WHERE ticker = r.ticker AND stars IS NOT NULL
+              AND created_at <= r.priced_at - d.days * interval '24 hours'
+            ORDER BY created_at DESC LIMIT 1
+         ) b ON TRUE
+         LEFT JOIN LATERAL (
+            SELECT created_at, stars FROM price_history
+            WHERE ticker = r.ticker AND stars IS NOT NULL
+              AND created_at > r.priced_at - d.days * interval '24 hours' AND created_at < r.priced_at
+            ORDER BY created_at LIMIT 1
+         ) a ON TRUE
+         WHERE r.ticker = $1 ORDER BY d.days`,
+        [ticker]
+    );
+    const reading = (at, stars) => (at ? { at, stars } : null);
+    return res.rows.map((r) => ({
+        days: r.days, before: reading(r.before_at, r.before_stars), after: reading(r.after_at, r.after_stars),
+    }));
+}
+
+// price history for the chart on the asset page, plus the numbers behind the current price.
+// public and read-only. the chart draws one point per day, so this sends the last price of each
+// day. prices from before a formula change are scaled by the listing's own price change at it.
+// `scaled` on a point is how many of the changes in `adjustments`, newest first, it was scaled by
 app.get('/api/history/:owner/:repo', publicLimiter, async (req, res) => {
     const ticker = `${req.params.owner}/${req.params.repo}`;
 
@@ -775,37 +810,47 @@ app.get('/api/history/:owner/:repo', publicLimiter, async (req, res) => {
         const asset = await findRepo(
             pool, ticker,
             `ticker, current_price, raw_stars, raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-             pushed_at, priced_at, description, source, is_active, pricing_version`
+             stars_day_ago, stars_week_ago, repo_created_at, priced_at, description, source, is_active,
+             pricing_version`
         );
         if (!asset) {
             return res.status(404).json({ error: "Not listed.", listed: false });
         }
 
-        const result = await pool.query(
-            `SELECT time, value, adjusted FROM (
-                SELECT DISTINCT ON (created_at::date)
-                       TO_CHAR(created_at, 'YYYY-MM-DD') AS time, price AS value, created_at,
-                       pricing_version = $3 AS adjusted
-                FROM price_history
-                WHERE ticker = $1 AND pricing_version IN ($2, $3)
-                ORDER BY created_at::date, created_at DESC
-             ) daily
-             ORDER BY created_at ASC`,
-            [asset.ticker, PRICING_VERSION, ADJUSTED_VERSION]
-        );
-        const history = result.rows.map((row) => ({ time: row.time, value: Number(row.value), adjusted: row.adjusted }));
+        const [points, switches, readings] = await Promise.all([
+            pool.query(
+                `SELECT time, value, pricing_version FROM (
+                    SELECT DISTINCT ON (created_at::date)
+                           TO_CHAR(created_at, 'YYYY-MM-DD') AS time, price AS value, created_at, pricing_version
+                    FROM price_history
+                    WHERE ticker = $1 AND pricing_version IN ($2, $3, $4)
+                    ORDER BY created_at::date, created_at DESC
+                 ) daily
+                 ORDER BY created_at ASC`,
+                [asset.ticker, PRICING_VERSION, PREVIOUS_VERSION, ADJUSTED_VERSION]
+            ),
+            pool.query(
+                `SELECT DISTINCT ON (to_version) to_version, switched_at, ratio FROM price_adjustments
+                 WHERE ticker = $1 AND to_version IN ($2, $3) ORDER BY to_version DESC, switched_at DESC`,
+                [asset.ticker, PRICING_VERSION, PREVIOUS_VERSION]
+            ),
+            readingsBefore(pool, asset.ticker),
+        ]);
 
-        let adjustment = null;
-        if (history.some((p) => p.adjusted)) {
-            const adj = await pool.query(
-                `SELECT switched_at, ratio FROM price_adjustments
-                 WHERE ticker = $1 AND to_version = $2 ORDER BY switched_at DESC LIMIT 1`,
-                [asset.ticker, PRICING_VERSION]
-            );
-            if (adj.rows[0]) adjustment = { switchedAt: adj.rows[0].switched_at, ratio: Number(adj.rows[0].ratio) };
-        }
+        // a listing that hasn't moved to the current formula yet has nothing to scale by for it
+        const latest = switches.rows.find((s) => s.to_version === PRICING_VERSION);
+        const moved = asset.pricing_version === PRICING_VERSION && latest ? 1 : 0;
+        const history = points.rows.map((row) => {
+            const older = row.pricing_version !== PRICING_VERSION;
+            const value = Number(row.value) * (older && moved ? Number(latest.ratio) : 1);
+            const scaled = (older ? moved : 0) + (row.pricing_version === ADJUSTED_VERSION ? 1 : 0);
+            return { time: row.time, value: Math.round(value * 100) / 100, scaled };
+        });
+        const adjustments = switches.rows
+            .filter((s) => s.to_version !== PRICING_VERSION || moved)
+            .map((s) => ({ version: s.to_version, switchedAt: s.switched_at, ratio: Number(s.ratio) }));
 
-        res.json({ ticker: asset.ticker, pricingVersion: PRICING_VERSION, history, adjustment, asset });
+        res.json({ ticker: asset.ticker, pricingVersion: PRICING_VERSION, history, adjustments, readings, asset });
     } catch (error) {
         sendError(res, error, 'History query failed');
     }
@@ -879,6 +924,7 @@ async function fetchRepoMetrics(ticker) {
         openPrs,
         openIssues: Math.max(0, openIssuesTotal - openPrs),
         pushedAt: d.pushed_at || null,
+        createdAt: d.created_at || null,
         description,
         category: typeof d.language === 'string' ? d.language : null,
     };
@@ -931,26 +977,35 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter
                 return res.json({ ticker: repo.ticker, listedOn: 'main' });
             }
             if (!repo) {
+                // there are no readings yet, so both past counts come from the repo's average since
+                // it was created
+                const pricedAt = new Date();
+                const [starsDayAgo, starsWeekAgo] = [1, 7].map((days) => pastStars({
+                    days, now: { at: pricedAt.getTime(), stars: m.stars },
+                    created: m.createdAt && Date.parse(m.createdAt),
+                }));
                 const price = computePrice({
                     stars: m.stars, forks: m.forks, watchers: m.watchers,
-                    openIssues: m.openIssues, openPrs: m.openPrs, pushedAt: m.pushedAt,
+                    openIssues: m.openIssues, openPrs: m.openPrs, starsDayAgo, starsWeekAgo,
                 });
                 await runInTransaction(async (client) => {
                     const inserted = await client.query(
                         `INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
                                                    raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                                   pushed_at, priced_at, is_active, source, pricing_version,
+                                                   stars_day_ago, stars_week_ago, pushed_at, repo_created_at,
+                                                   priced_at, is_active, source, pricing_version,
                                                    github_node_id, github_name)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now(), TRUE, 'user', $11, $12, $1)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, 'user', $15, $16, $1)
                          ON CONFLICT (ticker) DO NOTHING`,
                         [m.ticker, price, m.description, m.category, m.stars, m.forks, m.watchers,
-                         m.openIssues, m.openPrs, m.pushedAt, PRICING_VERSION, m.nodeId]
+                         m.openIssues, m.openPrs, starsDayAgo, starsWeekAgo, m.pushedAt, m.createdAt,
+                         pricedAt, PRICING_VERSION, m.nodeId]
                     );
                     if (inserted.rowCount === 1) {
                         await client.query(
                             `INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
-                             VALUES ($1, $2, $3, $4, now())`,
-                            [m.ticker, price, m.stars, PRICING_VERSION]
+                             VALUES ($1, $2, $3, $4, $5)`,
+                            [m.ticker, price, m.stars, PRICING_VERSION, pricedAt]
                         );
                     }
                 });
@@ -968,20 +1023,28 @@ app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter
     }
 });
 
-// the last 10 prices from the current formula for each ticker, oldest first, for the
-// sparklines on the board. the lateral join walks the (ticker, created_at) index once per
-// ticker instead of ranking the whole history table
+// the last 10 prices for each ticker, oldest first, for the sparklines on the board. ones from
+// before the formula changed are scaled by the listing's own price change at it. the lateral join
+// walks the (ticker, created_at) index once per ticker instead of ranking the whole history table
 async function sparklines(db, tickers) {
     if (tickers.length === 0) return {};
     const res = await db.query(
-        `SELECT t.ticker, s.price FROM unnest($1::text[]) AS t(ticker)
+        `SELECT t.ticker, round(s.price * CASE WHEN s.pricing_version = $2 THEN 1 ELSE a.ratio END, 2) AS price
+         FROM unnest($1::text[]) AS t(ticker)
          CROSS JOIN LATERAL (
-            SELECT price, created_at FROM price_history ph
-            WHERE ph.ticker = t.ticker AND ph.pricing_version = $2
+            SELECT COALESCE((
+                SELECT pa.ratio FROM price_adjustments pa JOIN repositories r ON r.ticker = pa.ticker
+                WHERE pa.ticker = t.ticker AND pa.to_version = $2 AND r.pricing_version = $2
+                ORDER BY pa.switched_at DESC LIMIT 1
+            ), 1) AS ratio
+         ) a
+         CROSS JOIN LATERAL (
+            SELECT price, pricing_version, created_at FROM price_history ph
+            WHERE ph.ticker = t.ticker AND ph.pricing_version IN ($2, $3)
             ORDER BY created_at DESC LIMIT 10
          ) s
          ORDER BY t.ticker, s.created_at ASC`,
-        [tickers, PRICING_VERSION]
+        [tickers, PRICING_VERSION, PREVIOUS_VERSION]
     );
     return res.rows.reduce((acc, row) => {
         (acc[row.ticker] ||= []).push(Number(row.price));

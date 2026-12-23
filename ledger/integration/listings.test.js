@@ -64,13 +64,16 @@ const listing = async (ticker) => (await ledger.db.query(
 )).rows[0];
 
 test('adding a repo nobody has listed prices it from github', async () => {
-    ledger.onGitHub('Owner/New', { nodeId: 'R_new', stars: 1000 });
+    // 1,000 stars in 70 days is 100 a week and 14 a day, so it's growing by 1.99% a week
+    ledger.onGitHub('Owner/New', { nodeId: 'R_new', stars: 1000, daysOld: 70 });
     const user = await ledger.signUp();
     assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'owner/missing' })).status, 404);
     assert.deepStrictEqual((await user.post('/api/listings', { ticker: 'Owner/New' })).body, { ticker: 'Owner/New', listedOn: 'yours' });
     assert.deepStrictEqual(await listing('Owner/New'), {
-        ticker: 'Owner/New', price: '6.00', stars: 1000, active: true, id: 'R_new', prices: ['6.00'],
+        ticker: 'Owner/New', price: '7.37', stars: 1000, active: true, id: 'R_new', prices: ['7.37'],
     });
+    const { rows: [counts] } = await ledger.db.query('SELECT stars_day_ago, stars_week_ago FROM repositories');
+    assert.deepStrictEqual(counts, { stars_day_ago: 986, stars_week_ago: 900 });
 });
 
 test('adding a renamed repo by its new name finds the listing it already has', async () => {

@@ -2,6 +2,8 @@
 // and numbers in others (postgres numerics via node-postgres), so any field that can be
 // either is typed as both and coerced where it's used
 
+import type { AssetMetrics, PastReadings } from "./pricing";
+
 export type ListingRow = {
   ticker: string;
   current_price: number | string;
@@ -56,11 +58,17 @@ export type LimitResponse = {
   left: number;
 };
 
-// /api/history/:owner/:repo: the last price of each day under the current formula
-export type HistoryPoint = { time: string; value: number; adjusted?: boolean };
+// /api/history/:owner/:repo: the last price of each day, and the numbers behind the current one.
+// `scaled` is how many changes of formula a price was scaled for, out of `adjustments`, which
+// has the newest first. `readings` are the star counts on either side of a day and a week before
+// the current price
+export type HistoryPoint = { time: string; value: number; scaled?: number };
+export type Adjustment = { version: string; switchedAt: string; ratio: number };
 export type HistoryResponse = {
   ticker?: string;
   pricingVersion?: string;
   history?: HistoryPoint[];
-  adjustment?: { switchedAt: string; ratio: number } | null;
+  adjustments?: Adjustment[];
+  readings?: PastReadings[];
+  asset: AssetMetrics;
 };

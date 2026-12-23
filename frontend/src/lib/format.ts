@@ -69,6 +69,17 @@ export function signedUsd(value: number | null | undefined): string {
   return `${sign}${usdFmt.format(Math.abs(n))}`;
 }
 
+// +123 / −4: a signed count
+export function signedCount(value: number): string {
+  return `${value > 0 ? "+" : value < 0 ? MINUS : ""}${count(Math.abs(value))}`;
+}
+
+// −12.50: a number to a fixed number of places
+export function decimal(value: number, places: number): string {
+  const s = Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: places, maximumFractionDigits: places });
+  return value < 0 && Number(s.replace(/,/g, "")) !== 0 ? `${MINUS}${s}` : s;
+}
+
 // percentage change between two marks, or null when it can't be known
 export function change(from: number | null | undefined, to: number | null | undefined): number | null {
   const a = Number(from);

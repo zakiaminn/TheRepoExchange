@@ -1,10 +1,7 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
 connection drops partway, and when a listing's name passes to another repo. the worker connects
 through a small proxy that can cut it off at a chosen moment. github is stubbed. plain python,
-exits non-zero on failure.
-
-TEST_DATABASE_URL picks the postgres server, and it has to be a local one. the tests create
-their own database there and drop it at the end.
+exits non-zero on failure. local_postgres.py sets up the database.
 """
 
 import os
@@ -12,21 +9,18 @@ import select
 import socket
 import sys
 import threading
-import uuid
 from contextlib import suppress
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
-import psycopg2
-from psycopg2.extensions import make_dsn, parse_dsn
+from psycopg2.extensions import make_dsn
+
+from local_postgres import local_server, test_database
 
 # set before the import, so the worker can't pick up a database or a token from .env
 os.environ["DATABASE_URL"] = ""
 os.environ["GITHUB_TOKEN"] = "stubbed"
 import worker  # noqa: E402
-
-ROOT = Path(__file__).resolve().parent.parent
-LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+from pricing import compute_price  # noqa: E402
 
 failures = 0
 
@@ -38,16 +32,6 @@ def check(name, got, expected):
     else:
         failures += 1
         print(f"FAIL  {name}\n      expected {expected!r}, got {got!r}")
-
-
-def local_server(url):
-    """the connection settings in a postgres url. exits unless it's for this machine."""
-    server = parse_dsn(url)
-    host = server.get("hostaddr") or server.get("host") or "no host"
-    if host not in LOCAL_HOSTS or "service" in server:
-        sys.exit(f"These tests only run against a local Postgres, and TEST_DATABASE_URL points at {host}.")
-    # hostaddr is where it really connects, whatever the environment says
-    return {**server, "hostaddr": "::1" if host == "::1" else "127.0.0.1", "port": server.get("port", "5432")}
 
 
 class Proxy:
@@ -100,12 +84,11 @@ class Response:
         return self.body
 
 
-def repo(name, node_id, stars=0):
-    """github's answer for a repo. with no stars it's priced at $5.00, and 1,000 add $1.00."""
-    return {
-        "full_name": name, "node_id": node_id, "stargazers_count": stars, "created_at": "2020-01-01T00:00:00Z",
-        "pushed_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
+def repo(name, node_id, stars=0, days_old=None):
+    """github's answer for a repo. without a creation date nothing says it was growing before it
+    was listed, so it's priced at $4.50 with no stars, and 1,000 add $0.90."""
+    created = days_old and (datetime.now(timezone.utc) - timedelta(days=days_old)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"full_name": name, "node_id": node_id, "stargazers_count": stars, "created_at": created}
 
 
 class GitHub:
@@ -143,12 +126,6 @@ def run_pass(github):
     return None, sum(waits)
 
 
-def query(sql, params=None):
-    with admin.cursor() as cursor:
-        cursor.execute(sql, params)
-        return cursor.fetchall() if cursor.description else None
-
-
 def list_repos(*rows):
     """empties the tables and lists these (ticker, node id) pairs at $1.00."""
     query("TRUNCATE repositories, price_history CASCADE")
@@ -170,7 +147,7 @@ def prices():
 
 
 NAMES = ["o/a", "o/b", "o/c", "o/d"]
-ONCE = {name: ("5.00", ["5.00"]) for name in NAMES}
+ONCE = {name: ("4.50", ["4.50"]) for name in NAMES}
 
 
 def four_repos(**options):
@@ -214,7 +191,7 @@ def test_known_listings():
 
 def test_new_listings():
     new = [repo("n/x", "R_x"), repo("n/y", "R_y", stars=1000)]
-    listed = {"n/x": ("5.00", ["5.00"]), "n/y": ("6.00", ["6.00"])}
+    listed = {"n/x": ("4.50", ["4.50"]), "n/y": ("5.40", ["5.40"])}
 
     list_repos()
     proxy.cut_at(b"INSERT INTO price_history")
@@ -224,6 +201,44 @@ def test_new_listings():
     list_repos()
     error, _ = run_pass(GitHub(*new, found=new, during={"n/y": lose_next_commit}))
     check("new repos whose commit went through unheard get one price", (error, prices()), (None, listed))
+
+
+def numbers(ticker):
+    """a listing's price and the star counts it was worked out with, and its last history point."""
+    return query("""SELECT r.current_price::text, r.raw_stars, r.stars_day_ago, r.stars_week_ago, r.pricing_version,
+                           (SELECT h.price::text FROM price_history h WHERE h.ticker = r.ticker
+                            ORDER BY h.created_at DESC LIMIT 1)
+                    FROM repositories r WHERE r.ticker = %s""", (ticker,))[0]
+
+
+def test_growth():
+    list_repos()
+    new = repo("n/x", "R_x", stars=10000, days_old=100)
+    run_pass(GitHub(new, found=[new]))
+    # 10,000 stars in 100 days is 100 a day, so 700 in the last week and 7% a week
+    grown = price_of(10000, 9900, 9300)
+    check("a new repo is priced on its average pace so far", numbers("n/x"),
+          (grown, 10000, 9900, 9300, "PRICING-3", grown))
+
+    # readings from 8 days, 6 days and 25 hours ago, and nothing in between
+    query("UPDATE repositories SET repo_created_at = now() - interval '100 days'")
+    query("DELETE FROM price_history")
+    query("""INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+             SELECT 'n/x', 1, stars, 'PRICING-3', now() - hours * interval '1 hour'
+             FROM (VALUES (8 * 24, 9000), (6 * 24, 9200), (25, 9950), (2, 9990)) AS r (hours, stars)""")
+    run_pass(GitHub(new))
+    price = price_of(10000, 9950, 9100)
+    check("then on its readings, with a line across a gap", numbers("n/x"),
+          (price, 10000, 9950, 9100, "PRICING-3", price))
+
+    fewer = repo("n/x", "R_x", stars=8000, days_old=100)
+    run_pass(GitHub(fewer))
+    price = price_of(8000, 8000, 8000)
+    check("a repo that lost stars is priced as one that isn't growing", numbers("n/x")[0], price)
+
+
+def price_of(stars, day_ago, week_ago):
+    return f"{compute_price(stars, 0, 0, 0, 0, day_ago, week_ago):.2f}"
 
 
 def test_names():
@@ -241,30 +256,30 @@ def test_names():
     github = GitHub(repo("o/name", "R_small"))
     run_pass(github)
     check("a listing with no id takes the first it sees", listings(),
-          {"o/name": ["R_small", True, "user", ["5.00 at 0"]]})
+          {"o/name": ["R_small", True, "user", ["4.50 at 0"]]})
 
     github.repos["o/name"] = repo("o/renamed", "R_small", stars=1000)  # github follows the rename
     run_pass(github)
     check("a renamed repo is still priced", listings(),
-          {"o/name": ["R_small", True, "user", ["5.00 at 0", "6.00 at 1000"]]})
+          {"o/name": ["R_small", True, "user", ["4.50 at 0", "5.40 at 1000"]]})
 
     big = repo("o/name", "R_big", stars=10000)
     github.repos["o/name"], github.found = big, [big]
     run_pass(github)
-    replaced = ["R_small", False, "user", ["5.00 at 0", "6.00 at 1000"]]
+    replaced = ["R_small", False, "user", ["4.50 at 0", "5.40 at 1000"]]
     check("a bigger repo that takes the name isn't priced or promoted", listings(), {"o/name": replaced})
-    check("and the listing keeps its last price", prices()["o/name"][0], "6.00")
+    check("and the listing keeps its last price", prices()["o/name"][0], "5.40")
 
     small = repo("o/renamed", "R_small", stars=1000)
     github.repos["o/renamed"], github.found = small, [big, small]
     run_pass(github)
     check("the first repo can be listed again under its new name", listings(),
-          {"o/name": replaced, "o/renamed": ["R_small", True, "worker", ["6.00 at 1000"]]})
+          {"o/name": replaced, "o/renamed": ["R_small", True, "worker", ["5.40 at 1000"]]})
 
     github.repos["o/name"], github.found = repo("o/name", "R_small", stars=2000), []
     run_pass(github)
     check("and its listing comes back if it gets the name back", listings()["o/name"],
-          ["R_small", True, "user", ["5.00 at 0", "6.00 at 1000", "7.00 at 2000"]])
+          ["R_small", True, "user", ["4.50 at 0", "5.40 at 1000", "6.30 at 2000"]])
 
 
 def test_database_down():
@@ -284,32 +299,17 @@ def test_database_down():
     check("so does one that's down from the start", type(error).__name__, "DatabaseUnavailable")
 
 
-server = local_server(os.getenv("TEST_DATABASE_URL") or "postgres://postgres@localhost:55432/postgres")
-database = f"trx_test_{uuid.uuid4().hex}"
+server = local_server()
 proxy = Proxy((server["hostaddr"], int(server["port"])))
-# without ssl, so the proxy can read what the worker sends
-worker.DATABASE_URL = make_dsn(**{**server, "hostaddr": "127.0.0.1", "port": proxy.port,
-                                  "dbname": database, "sslmode": "disable", "gssencmode": "disable"})
-
-root = psycopg2.connect(**{**server, "dbname": "postgres"})
-root.autocommit = True
-root.cursor().execute(f"CREATE DATABASE {database} TEMPLATE template0")
-admin = None
-try:
-    admin = psycopg2.connect(**{**server, "dbname": database})
-    admin.autocommit = True
-    for file in [ROOT / "ledger/integration/supabase.sql", *sorted((ROOT / "migrations").glob("*.sql"))]:
-        query(file.read_text())
-
+with test_database(server) as (connection, query):
+    # without ssl, so the proxy can read what the worker sends
+    worker.DATABASE_URL = make_dsn(**{**connection, "hostaddr": "127.0.0.1", "port": proxy.port,
+                                      "sslmode": "disable", "gssencmode": "disable"})
     test_known_listings()
     test_new_listings()
+    test_growth()
     test_names()
     test_database_down()
-finally:
-    if admin:
-        admin.close()
-    root.cursor().execute(f"DROP DATABASE {database} WITH (FORCE)")
-    root.close()
 
 if failures:
     print(f"\n{failures} worker database check(s) FAILED")

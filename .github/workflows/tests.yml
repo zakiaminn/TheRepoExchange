@@ -96,6 +96,11 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:55432/postgres
         run: python data-engine/test_worker_db.py
 
+      - name: Pricing switch tests
+        env:
+          TEST_DATABASE_URL: postgres://postgres:postgres@localhost:55432/postgres
+        run: python data-engine/test_switch_db.py
+
   frontend-checks:
     name: Frontend types and lint
     runs-on: ubuntu-latest

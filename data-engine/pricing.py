@@ -4,9 +4,9 @@ network, no database.
 """
 
 import math
-from datetime import datetime
+from datetime import timedelta
 
-PRICING_VERSION = "PRICING-2"
+PRICING_VERSION = "PRICING-3"
 
 # weights are in dollars.
 W_STAR = 0.001
@@ -19,24 +19,15 @@ ISSUE_DRAG_CAP = 0.60   # issue drag can remove at most 60% of gross
 BASE_LISTING = 5.00     # every listing starts here
 PRICE_FLOOR = 1.00      # marks never price below this
 
+GROWTH_BASE = 0.90      # the growth multiplier of a repo that isn't gaining stars
+W_GROWTH = 0.30         # and what it adds per ln(1 + weekly growth in percent)
+WEEK_WEIGHT = 0.75      # how much of the weekly pace comes from the last 7 days,
+DAY_WEIGHT = 0.25       # and from the last day
+GROWTH_MIN_STARS = 5000 # a repo with fewer is measured as if it had this many
+GROWTH_CAP = 100.0      # percent a week
 
-def recency_multiplier(pushed_at_iso, now=None):
-    """multiplier in [0.70, 1.00] from whole days since the last push. days is floored
-    so it matches recencyMultiplier() in ledger/pricing.js."""
-    if not pushed_at_iso:
-        return 1.0
-    try:
-        pushed = datetime.strptime(pushed_at_iso, "%Y-%m-%dT%H:%M:%SZ")
-    except (ValueError, TypeError):
-        return 1.0
-    if now is None:
-        now = datetime.utcnow()
-    days = (now - pushed).days   # whole days
-    if days <= 30:
-        return 1.0
-    if days >= 365:
-        return 0.70
-    return 1.0 - 0.30 * (days - 30) / (365 - 30)
+# a past star count is a single reading if there's one this close before the moment
+READING_REACH = timedelta(hours=3)
 
 
 def _round_half_up(x):
@@ -52,10 +43,52 @@ def activity(n):
     return math.log1p(max(0, n))
 
 
-def compute_price(stars, forks, watchers, open_issues, open_prs, pushed_at, now=None):
-    """a repo's price from its raw metrics. watchers and open_prs can be None (the
-    search endpoint omits them), in which case they're estimated and the hourly
-    refresh corrects them. `now` is injectable so the fixtures are deterministic."""
+def past_stars(days, now, before=None, after=None, created=None):
+    """a repo's star count `days` days before `now`, which is a (time, stars) reading like
+    `before` and `after`, the readings on either side of that moment. a gap in the readings is
+    filled with a straight line. before the first one, the line starts at no stars on the day
+    the repo was created. None if there's nothing to go on."""
+    at = now[0] - timedelta(days=days)
+    if before and at - before[0] <= READING_REACH:
+        return before[1]
+    start = before or ((created, 0) if created else None)
+    if start is None:
+        return None
+    if at <= start[0]:
+        return start[1]
+    end = after or now
+    part = (at - start[0]).total_seconds() / (end[0] - start[0]).total_seconds()
+    return math.floor(start[1] + (end[1] - start[1]) * part + 0.5)
+
+
+def weekly_growth(stars, stars_day_ago, stars_week_ago):
+    """how fast a repo gains stars, in percent of its stars a week, from 0 to 100. three
+    quarters of it is the last 7 days and a quarter is the last day times 7. a missing count
+    reads as no growth."""
+    week = stars - (stars if stars_week_ago is None else stars_week_ago)
+    day = stars - (stars if stars_day_ago is None else stars_day_ago)
+    pace = WEEK_WEIGHT * week + DAY_WEIGHT * 7 * day
+    return min(GROWTH_CAP, max(0.0, 100 * pace / max(stars, GROWTH_MIN_STARS)))
+
+
+def growth_multiplier(growth):
+    """what the size of a repo is multiplied by: 0.90 with no growth, 1.11 at 1% a week."""
+    return GROWTH_BASE + W_GROWTH * math.log1p(growth)
+
+
+def size_value(stars, forks, watchers, open_issues, open_prs):
+    """what a repo's totals come to, in dollars, before growth."""
+    gross = (BASE_LISTING
+             + stars * W_STAR
+             + forks * W_FORK
+             + watchers * W_WATCH
+             + activity(open_prs) * W_PR)
+    return gross - min(activity(open_issues) * W_ISSUE, ISSUE_DRAG_CAP * gross)
+
+
+def compute_price(stars, forks, watchers, open_issues, open_prs, stars_day_ago=None, stars_week_ago=None):
+    """a repo's price from its raw metrics. watchers and open_prs can be None, in which case
+    they're estimated."""
     stars = stars or 0
     forks = forks or 0
     open_issues = open_issues or 0
@@ -67,11 +100,6 @@ def compute_price(stars, forks, watchers, open_issues, open_prs, pushed_at, now=
         open_prs = est_prs
         open_issues = max(0.0, open_issues - est_prs)
 
-    gross = (BASE_LISTING
-             + stars * W_STAR
-             + forks * W_FORK
-             + watchers * W_WATCH
-             + activity(open_prs) * W_PR)
-    debt = min(activity(open_issues) * W_ISSUE, ISSUE_DRAG_CAP * gross)
-    price = (gross - debt) * recency_multiplier(pushed_at, now)
+    size = size_value(stars, forks, watchers, open_issues, open_prs)
+    price = size * growth_multiplier(weekly_growth(stars, stars_day_ago, stars_week_ago))
     return _round_half_up(max(PRICE_FLOOR, price))

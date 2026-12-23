@@ -1,5 +1,6 @@
-"""one-off backfill after the switch to PRICING-2. it works everything out and prints a report,
-and only writes to the database with --apply.
+"""the one-off backfill after the switch to PRICING-2, on 25 september 2026. it has been run, and
+switch_pricing.py handles later switches. it works everything out and prints a report, and only
+writes to the database with --apply.
 
   prices     the old prices from 27 aug 16:00 utc (when the previous formula came in) up to the
              switch. stray readings written by a second, older copy of the worker are dropped,
@@ -23,13 +24,12 @@ import psycopg2
 from dotenv import load_dotenv
 from psycopg2.extras import execute_batch
 
-from pricing import PRICING_VERSION
-
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
-ADJUSTED_VERSION = f"{PRICING_VERSION}-adjusted"
+PRICING_VERSION = "PRICING-2"
+ADJUSTED_VERSION = "PRICING-2-adjusted"
 
 # the previous formula came in for every listing in the same worker pass
 FORMULA_SWITCH = datetime(2026, 8, 27, 16, 0, tzinfo=timezone.utc)
