@@ -3,9 +3,9 @@
 import type { ReactNode } from "react";
 import { Panel } from "@/components/ui";
 import { VALUATION } from "@/lib/copy";
-import { count, countCompact, dateTime, decimal, signedCount, usd } from "@/lib/format";
+import { count, countCompact, dateTime, decimal, usd } from "@/lib/format";
 import {
-  DAY_MS, GROWTH_BASE, GROWTH_CAP, PRICING_VERSION, W_GROWTH,
+  DAY_MS, GROWTH_CAP, PRICING_VERSION,
   type AssetMetrics, type PastCount, type Valuation as Breakdown,
 } from "@/lib/pricing";
 
@@ -57,16 +57,16 @@ export function Valuation({ asset, valuation, mark }: { asset: AssetMetrics; val
   const pricedAt = asset.priced_at ?? "";
   const rate = (unit: number, log: boolean) => `${log ? "ln(1 + n) " : ""}× $${unit.toFixed(unit < 1 ? 3 : 2)}`;
 
-  let growthDetail = "";
-  if (growth) {
-    const percent = decimal(growth.percent, 2);
-    growthDetail = `${VALUATION.pace(signedCount(growth.week.gained), signedCount(growth.day.gained), decimal(growth.pace, 2))} ${
-      growth.pace < 0 ? VALUATION.falling
-      : growth.percent === GROWTH_CAP ? VALUATION.percentCapped
-      : growth.small ? VALUATION.percentSmall(percent)
-      : VALUATION.percent(percent, count(asset.raw_stars))
-    }`;
-  }
+  // enough places that the multiplier can be worked out from it
+  const percent = growth ? decimal(growth.percent, 4) : "";
+  const growthDetail = growth
+    ? VALUATION.pace(decimal(growth.week.gained, 0), decimal(growth.day.gained, 0), decimal(growth.pace, 2)) +
+      (growth.pace < 0 ? VALUATION.falling
+        : growth.percent === GROWTH_CAP ? VALUATION.percentCapped
+        : growth.small ? VALUATION.percentSmall(percent)
+        : VALUATION.percent(percent, count(asset.raw_stars))) +
+      VALUATION.multiplier(percent)
+    : undefined;
 
   return (
     <>
@@ -84,8 +84,7 @@ export function Valuation({ asset, valuation, mark }: { asset: AssetMetrics; val
           <>
             <Row label={VALUATION.weekAgo} value={count(growth.week.stars)} detail={source(growth.week, pricedAt)} />
             <Row label={VALUATION.dayAgo} value={count(growth.day.stars)} detail={source(growth.day, pricedAt)} />
-            <Row label={VALUATION.growth} how={`${GROWTH_BASE.toFixed(2)} + ${W_GROWTH.toFixed(2)} × ln(1 + ${decimal(growth.percent, 2)})`}
-              value={`× ${growth.factor.toFixed(4)}`} detail={growthDetail} />
+            <Row label={VALUATION.growth} value={`× ${growth.factor.toFixed(4)}`} detail={growthDetail} />
           </>
         )}
         <Row label="Mark" value={<span className="text-base">{mark !== null ? usd(mark) : "-"}</span>} strong />

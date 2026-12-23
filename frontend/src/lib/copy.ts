@@ -2,7 +2,7 @@
 
 import { DEMO_DAYS, DEMO_LISTINGS } from "./demo";
 import { count, plural, usd } from "./format";
-import { DAY_WEIGHT, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT } from "./pricing";
+import { DAY_WEIGHT, GROWTH_BASE, GROWTH_CAP, GROWTH_MIN_STARS, ISSUE_DRAG_CAP, WEEK_WEIGHT, W_GROWTH } from "./pricing";
 import { JUST_ADDED_DAYS, LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
 
 export const BRAND = {
@@ -148,12 +148,13 @@ export const VALUATION = {
     `TRX has no reading from before ${at}. This is on a straight line from 0 when the repository was created, ${created}, to ${to.stars} on ${to.at}.`,
   notCreated: (created: string) => `The repository was created after that, ${created}.`,
   pace: (week: string, day: string, pace: string) =>
-    `${WEEK_WEIGHT} × ${week} in 7 days and ${DAY_WEIGHT} × 7 × ${day} in the last day come to ${pace} stars a week.`,
-  percent: (percent: string, stars: string) => `That's ${percent}% of its ${stars} stars.`,
+    `Stars gained: ${week} in 7 days and ${day} in the last day. ${WEEK_WEIGHT} × ${week} + ${DAY_WEIGHT} × 7 × ${day} = ${pace} a week`,
+  percent: (percent: string, stars: string) => `, which is ${percent}% of its ${stars} stars.`,
   percentSmall: (percent: string) =>
-    `That's ${percent}% of ${count(GROWTH_MIN_STARS)}, which is what repositories with fewer stars are measured against.`,
-  percentCapped: `That's more than ${GROWTH_CAP}% a week, the most that counts.`,
-  falling: "A repository that's losing stars counts as not growing.",
+    `, which is ${percent}% of ${count(GROWTH_MIN_STARS)}. Repositories with fewer stars than that are measured against it.`,
+  percentCapped: `, and growth counts up to ${GROWTH_CAP}% a week.`,
+  falling: ". A repository that's losing stars counts as not growing.",
+  multiplier: (percent: string) => ` The multiplier is ${GROWTH_BASE.toFixed(2)} + ${W_GROWTH.toFixed(2)} × ln(1 + ${percent}).`,
   note: (at: string) =>
     `Stars, forks, watchers, issues and pull requests are GitHub's public numbers at ${at}. The two earlier star counts come from TRX's own hourly readings where it has them, because a repository's page on GitHub only shows the current count. The lines add up to the mark.`,
   older: "This doesn't add up to the mark because the mark came from an earlier version of the formula.",
