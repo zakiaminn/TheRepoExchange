@@ -9,6 +9,7 @@ import { SectionRule, Notice } from "@/components/ui";
 import { Reveal } from "@/components/Reveal";
 import { PriceField, type FieldSeries } from "@/components/PriceField";
 import { Footage, FootagePause } from "@/components/Footage";
+import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts } from "@/lib/format";
 import { BRAND, HERO, MECHANICS, CLAUSES, NOTICE, CTA, SECTIONS, COLUMNS, AUTH, FOOTER, LANDING, STATE } from "@/lib/copy";
@@ -57,6 +58,8 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
   // the bar floats clear over the dark hero and turns solid once you're past it
   const [overHero, setOverHero] = useState(true);
   const heroRef = useRef<HTMLElement>(null);
+  const heroDemo = useDemo("/portfolio");
+  const ctaDemo = useDemo("/portfolio");
 
   // discovery is public, so the front page shows the actual market. it stays current while the
   // page is open, so the hero's lines can flash when a price moves
@@ -145,13 +148,17 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
             <p className="reveal prose-measure mt-8 text-base leading-relaxed text-ink-2 sm:text-lg" style={{ "--i": 1 } as React.CSSProperties}>
               {HERO.dek}
             </p>
-            <div className="reveal pointer-events-auto mt-10 flex flex-wrap items-center gap-3" style={{ "--i": 2 } as React.CSSProperties}>
-              <Link href="/login?mode=signup" className="ctl ctl-primary ctl-lg">
-                {HERO.primary}
-              </Link>
-              <a href="#mechanics" className="ctl ctl-lg">
-                {HERO.secondary}
-              </a>
+            <div className="reveal pointer-events-auto mt-10" style={{ "--i": 2 } as React.CSSProperties}>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link href="/login?mode=signup" className="ctl ctl-primary ctl-lg">
+                  {HERO.primary}
+                </Link>
+                <DemoButton demo={heroDemo} className="ctl-lg" />
+                <a href="#mechanics" className={`ctl ctl-lg ${heroDemo.offered ? "hidden sm:inline-flex" : ""}`}>
+                  {HERO.secondary}
+                </a>
+              </div>
+              <DemoNote demo={heroDemo} className="mt-4" />
             </div>
           </div>
 
@@ -377,9 +384,13 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
                 {CTA.headline}
               </h2>
               <p className="prose-measure mt-6 text-base leading-relaxed text-ink-2">{CTA.body}</p>
-              <Link href="/login?mode=signup" className="ctl ctl-primary ctl-lg mt-9">
-                {CTA.action}
-              </Link>
+              <div className="mt-9 flex flex-wrap items-center gap-3">
+                <Link href="/login?mode=signup" className="ctl ctl-primary ctl-lg">
+                  {CTA.action}
+                </Link>
+                <DemoButton demo={ctaDemo} className="ctl-lg" />
+              </div>
+              <DemoNote demo={ctaDemo} className="mt-4" />
             </Reveal>
             <Reveal className="lg:col-span-7">
               <figure>

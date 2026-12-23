@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import LoginView, { type Mode } from "./LoginView";
+import { DemoProvider } from "@/components/Demo";
+import { demoOffered } from "@/lib/snapshot";
 import { AUTH } from "@/lib/copy";
 
 type Search = { mode?: string; error?: string; next?: string };
@@ -30,7 +32,11 @@ export default async function LoginPage({
 }: {
   searchParams: Promise<Search>;
 }) {
-  const { mode, error, next } = await searchParams;
+  const [{ mode, error, next }, offered] = await Promise.all([searchParams, demoOffered()]);
   const initial: Mode = mode === "signup" || mode === "forgot" ? mode : "signin";
-  return <LoginView initialMode={initial} error={error ?? null} next={safeNext(next)} />;
+  return (
+    <DemoProvider offered={offered}>
+      <LoginView initialMode={initial} error={error ?? null} next={safeNext(next)} />
+    </DemoProvider>
+  );
 }

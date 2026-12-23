@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Bricolage_Grotesque, Spline_Sans_Mono } from "next/font/google";
 import "./globals.css";
 import { Header } from "@/components/Header";
+import { DemoStrip } from "@/components/DemoStrip";
 import {
   SITE_URL,
   SITE_NAME,
@@ -105,6 +106,7 @@ export default function RootLayout({
         />
         <div className="relative z-10 flex min-h-full flex-1 flex-col">
           <Header />
+          <DemoStrip />
           {children}
         </div>
       </body>

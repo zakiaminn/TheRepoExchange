@@ -1,5 +1,6 @@
 // all the user-facing strings in one place
 
+import { DEMO_DAYS, DEMO_LISTINGS } from "./demo";
 import { count, plural, usd } from "./format";
 import { LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_REPO_STARS } from "./limits";
 
@@ -307,6 +308,54 @@ export const AUTH = {
   updating: "Updating",
   passwordUpdated: "Password updated. You are signed in.",
   mismatch: "Passwords do not match.",
+} as const;
+
+// demo accounts: opening one, what's said while it's in use, and keeping or leaving it
+export const DEMO = {
+  name: "Demo account",
+  open: "Try a demo account",
+  opening: "Opening",
+  note: `Demo accounts need no email and last ${DEMO_DAYS} days.`,
+  off: "Demo accounts are switched off right now. You can still open an account with an email address.",
+  tooMany: "Too many accounts have been opened from your network. Try again later.",
+  failed: "The demo account couldn't be opened. Try again in a moment.",
+  strip: "This is a demo account. It will be deleted after",
+  stripKeep: "Add an email to keep it",
+  portfolio: `Demo accounts open with shares already bought, in up to ${DEMO_LISTINGS} listings, at the prices then and within the usual limits. The rest is cash.`,
+  portfolioLink: "Buy more from the listings",
+  leaveTitle: "Delete this demo account?",
+  leaveBody:
+    "It has no password, so you couldn't sign in to it again. Signing out deletes it, along with its cash, shares, calls and trade history.",
+  keep: "Keep this account",
+  leave: "Sign out and delete",
+  leaving: "Deleting",
+  notDeleted: "Couldn't reach the ledger, so the account wasn't deleted. Try again in a moment.",
+  // on the sign-in page, for someone who's already in a demo account
+  signInAnyway:
+    "You're using a demo account. If you sign in or open an account here, you can't get back into the demo, and its trades don't move across.",
+  signInKeep: "Add an email to the demo account to keep it",
+  accountBody: "This account has no email address or password, so it only works in this browser.",
+  opened: "Opened",
+  lasts: "Lasts until",
+  noEmail: "None",
+} as const;
+
+// turning a demo account into a full one
+export const KEEP = {
+  body: `Add an email address and a password to turn this into a full account. Its cash, shares, calls and trade history stay as they are, and it isn't deleted after ${DEMO_DAYS} days.`,
+  send: "Send confirmation link",
+  resend: "Send another link",
+  sent: (email: string) => `A confirmation link was sent to ${email}. Open it, then choose a password.`,
+  linkFailed: "That confirmation link is invalid or has expired. Send another one.",
+  linkFailedElsewhere:
+    "That confirmation link is invalid or has expired. To send another one, go to the account page in the browser the demo account is open in.",
+  badEmail: "That email address isn't valid.",
+  kicker: "Full account",
+  title: "Set a password",
+  passwordBody: "Your email address is confirmed, so this account won't be deleted. Choose a password to sign in with.",
+  save: "Set password",
+  saving: "Setting",
+  saved: "Password set. You are signed in.",
 } as const;
 
 export const ACCOUNT = {

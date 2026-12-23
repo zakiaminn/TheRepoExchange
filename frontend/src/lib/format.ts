@@ -111,6 +111,13 @@ export function stamp(d: Date): string {
   return `${p(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()} · ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${tz ? " " + tz : ""}`;
 }
 
+// 30 Dec 2026, 14:05, in local time
+export function dateTime(d: Date): string {
+  const p = (n: number) => String(n).padStart(2, "0");
+  const month = d.toLocaleString("en-US", { month: "short" });
+  return `${d.getDate()} ${month} ${d.getFullYear()}, ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
 // when the prices are from, in local time: 14:32 today, Sep 27, 14:32 on any other day
 export function pricedTime(d: Date, now: Date): string {
   const p = (n: number) => String(n).padStart(2, "0");

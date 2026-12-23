@@ -10,6 +10,7 @@ import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
 import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
+import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import type { DiscoveryResponse } from "@/lib/api";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
@@ -91,6 +92,7 @@ export function Board({
 
   const supabase = createClient();
   const router = useRouter();
+  const demo = useDemo("/listings");
 
   useEffect(() => {
     const check = async () => {
@@ -378,16 +380,20 @@ export function Board({
           </dl>
 
           {!userId && (
-            <div className="mt-6 flex flex-wrap items-center gap-x-5 gap-y-3">
-              <p className="text-[13px] text-ink-2">{BOARD.visitor}</p>
-              <div className="flex items-center gap-2">
-                <Link href="/login?mode=signup" className="ctl ctl-primary ctl-sm">
-                  {AUTH.signUp}
-                </Link>
-                <Link href={`/login?next=${encodeURIComponent("/listings")}`} className="ctl ctl-sm">
-                  {AUTH.signIn}
-                </Link>
+            <div className="mt-6">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                <p className="text-[13px] text-ink-2">{BOARD.visitor}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link href="/login?mode=signup" className="ctl ctl-primary ctl-sm">
+                    {AUTH.signUp}
+                  </Link>
+                  <DemoButton demo={demo} className="ctl-sm" />
+                  <Link href={`/login?next=${encodeURIComponent("/listings")}`} className="ctl ctl-sm">
+                    {AUTH.signIn}
+                  </Link>
+                </div>
               </div>
+              <DemoNote demo={demo} className="mt-3" />
             </div>
           )}
         </div>

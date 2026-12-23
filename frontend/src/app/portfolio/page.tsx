@@ -3,10 +3,11 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
-import { SectionRule, Panel, Empty, Skeleton, SkeletonBoard, Delta } from "@/components/ui";
+import { SectionRule, Panel, Empty, Skeleton, SkeletonBoard, Delta, Notice } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { usd, signedUsd, count, change, toneClass, tickerParts, plural } from "@/lib/format";
-import { SECTIONS, COLUMNS, LABELS, PORTFOLIO, STATE, ERROR } from "@/lib/copy";
+import { isDemo } from "@/lib/demo";
+import { SECTIONS, COLUMNS, LABELS, PORTFOLIO, STATE, ERROR, DEMO } from "@/lib/copy";
 import type { AccountResponse } from "@/lib/api";
 
 // one part of the account's gain or loss, with a line on what it covers
@@ -30,6 +31,7 @@ function ProfitRow({ label, note, value, percent }: { label: string; note: strin
 // row. the totals come added up from the ledger
 export default function PortfolioPage() {
   const [userId, setUserId] = useState<string | null>(null);
+  const [demo, setDemo] = useState(false);
   const [account, setAccount] = useState<AccountResponse | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -39,8 +41,12 @@ export default function PortfolioPage() {
   useEffect(() => {
     const check = async () => {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) window.location.href = "/login?next=%2Fportfolio";
-      else setUserId(user.id);
+      if (!user) {
+        window.location.href = "/login?next=%2Fportfolio";
+        return;
+      }
+      setDemo(isDemo(user));
+      setUserId(user.id);
     };
     check();
   }, [supabase]);
@@ -107,6 +113,13 @@ export default function PortfolioPage() {
     <div className="flex-1 pb-20">
       <main className="mx-auto w-full max-w-[64rem] px-5 py-10 sm:px-8 sm:py-12">
         <SectionRule label={SECTIONS.summary} className="mb-10" />
+
+        {demo && (
+          <Notice tone="brand" className="mb-10">
+            {DEMO.portfolio}{" "}
+            <Link href="/listings" className="link">{DEMO.portfolioLink}</Link>.
+          </Notice>
+        )}
 
         {/* statement head: net asset value and its change since the account opened on the left,
             and on the right how it adds up */}

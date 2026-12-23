@@ -18,6 +18,20 @@ export async function discoverySnapshot(): Promise<DiscoveryResponse | null> {
   }
 }
 
+// whether the ledger offers demo accounts. it says no while supabase doesn't take anonymous
+// sign-ins, and a ledger that can't be asked counts as a no
+export async function demoOffered(): Promise<boolean> {
+  try {
+    const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/demo`, {
+      next: { revalidate: 60 },
+      signal: AbortSignal.timeout(3000),
+    });
+    return res.ok && (await res.json()).available === true;
+  } catch {
+    return false;
+  }
+}
+
 // whether the request carries a supabase session cookie. it's only a hint for the first
 // render: the client still checks the session with supabase before showing anything private
 export async function hasSessionCookie(): Promise<boolean> {

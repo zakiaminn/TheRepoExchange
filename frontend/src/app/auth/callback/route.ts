@@ -3,7 +3,7 @@ import type { EmailOtpType } from '@supabase/supabase-js';
 import { createClient } from '@/utils/supabase/server';
 
 // this is where supabase sends people back to: after google sign-in, and from the
-// links in auth emails (password reset). it turns what supabase hands us into an
+// links in auth emails (password reset, and the email that keeps a demo account). it turns what supabase hands us into an
 // actual session, then bounces the user wherever they were trying to go.
 //
 // two shapes arrive here:
@@ -11,6 +11,7 @@ import { createClient } from '@/utils/supabase/server';
 //                                    flow (the verifier lives in a cookie there)
 //   ?token_hash=...&type=recovery    email template link. works on any device,
 //                                    which matters when the email opens on a phone
+//   ?token_hash=...&type=email_change   the same, for the address added to a demo account
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
   const code = searchParams.get('code');
@@ -26,10 +27,13 @@ export async function GET(request: Request) {
     next = '/';
   }
 
-  // a failed reset link goes back to the "email me a link" form with a note,
-  // not to a bare sign-in page that says nothing about what happened
+  // a failed link goes back to the form that sends another one with a note, not to a bare
+  // sign-in page that says nothing about what happened
+  const isKeep = type === 'email_change' || next.startsWith('/auth/reset?keep');
   const isReset = type === 'recovery' || next.startsWith('/auth/reset');
-  const failure = isReset ? '/login?mode=forgot&error=reset' : '/login?error=auth';
+  const failure = isKeep
+    ? '/settings?error=confirm'
+    : isReset ? '/login?mode=forgot&error=reset' : '/login?error=auth';
 
   // supabase itself reports expired / already-used links as ?error=...
   if (searchParams.get('error')) {

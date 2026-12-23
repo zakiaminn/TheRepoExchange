@@ -6,10 +6,13 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
+import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { SectionRule, Field, Notice } from "@/components/ui";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
+import { useSessionUser } from "@/lib/useSessionUser";
+import { isDemo } from "@/lib/demo";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
-import { AUTH, ERROR, NOTICE, HERO, STATE } from "@/lib/copy";
+import { AUTH, DEMO, ERROR, KEEP, NOTICE, HERO, STATE } from "@/lib/copy";
 import type { DiscoveryResponse } from "@/lib/api";
 
 type Spec = { ticker: string; mark: number; delta: number | null };
@@ -41,9 +44,15 @@ export default function LoginView({
   const [oauthLoading, setOauthLoading] = useState(false);
   // /auth/callback sends failed links back here with ?error=, and a dead reset link
   // lands on the forgot form
-  const [message, setMessage] = useState<{ text: string; type: "success" | "error" } | null>(
-    error === "reset" ? { text: AUTH.linkInvalid, type: "error" } : error ? { text: ERROR.auth, type: "error" } : null,
-  );
+  const [message, setMessage] = useState<{ text: string; type: "success" | "error" } | null>(() => {
+    if (!error) return null;
+    const text = error === "reset" ? AUTH.linkInvalid : error === "confirm" ? KEEP.linkFailedElsewhere : ERROR.auth;
+    return { text, type: "error" };
+  });
+
+  // a visitor who came straight here goes on to the demo account's portfolio
+  const session = useSessionUser();
+  const demo = useDemo(next === "/" ? "/portfolio" : next);
 
   const router = useRouter();
 
@@ -290,6 +299,13 @@ export default function LoginView({
           <h1 className="display mb-2 text-3xl text-ink">{title}</h1>
           <p className="mb-8 text-sm leading-relaxed text-ink-2">{body}</p>
 
+          {isDemo(session) && (
+            <Notice label={DEMO.name} tone="brand" className="mb-8">
+              {DEMO.signInAnyway}{" "}
+              <Link href="/settings" className="link">{DEMO.signInKeep}</Link>.
+            </Notice>
+          )}
+
           {/* reset-request mode: just an email and a send button */}
           {isForgot ? (
             <>
@@ -409,6 +425,13 @@ export default function LoginView({
                   </>
                 )}
               </button>
+
+              {!session && (
+                <>
+                  <DemoButton demo={demo} className="mt-3 w-full" />
+                  <DemoNote demo={demo} className="mt-3" />
+                </>
+              )}
 
               <p className="mt-8 text-[13px] text-ink-3">
                 {isSignUp ? AUTH.toReturn : AUTH.toApply}{" "}

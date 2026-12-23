@@ -9,6 +9,7 @@ import { Toast, ToastMessage } from "@/components/Toast";
 import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
 import { SectionRule, Panel, Notice, Skeleton, Delta, Segmented } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
+import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { usd, count, countCompact, change, toneClass } from "@/lib/format";
 import { SECTIONS, LABELS, ERROR, ORDER, NAV, LISTING, AUTH } from "@/lib/copy";
 import { deriveValuation, type AssetMetrics } from "@/lib/pricing";
@@ -67,9 +68,11 @@ export default function ListingPage(props: PageProps) {
   const isDark = usePrefersDark();
   const supabase = createClient();
 
-  // anyone can read a listing. trading needs an account, and signing in from here comes back
-  // to this listing
-  const signInHref = `/login?next=${encodeURIComponent(`/asset/${owner}/${repo}`)}`;
+  // anyone can read a listing. trading needs an account, and signing in or opening a demo from
+  // here comes back to this listing
+  const here = `/asset/${owner}/${repo}`;
+  const signInHref = `/login?next=${encodeURIComponent(here)}`;
+  const demo = useDemo(here);
   useEffect(() => {
     const check = async () => {
       const { data: { user } } = await supabase.auth.getUser();
@@ -599,7 +602,9 @@ export default function ListingPage(props: PageProps) {
                   <Link href={signInHref} className="ctl">
                     {AUTH.signIn}
                   </Link>
+                  <DemoButton demo={demo} className="col-span-2" />
                 </div>
+                <DemoNote demo={demo} className="mt-3" />
               </Panel>
             ) : (
             <Panel className={listed === false ? "opacity-50" : ""}>

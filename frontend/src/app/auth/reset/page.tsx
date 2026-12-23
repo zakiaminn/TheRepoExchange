@@ -6,15 +6,19 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { SectionRule, Field, Pending, Notice } from "@/components/ui";
-import { AUTH, ERROR } from "@/lib/copy";
+import { AUTH, ERROR, KEEP } from "@/lib/copy";
 
 // the "set a new password" step. you land here from the reset email link: supabase ->
 // /auth/callback (verifies the link, sets a recovery session) -> here. so by the time
 // this renders there should already be a session, and updateUser({ password }) just
 // works. if there's no session, the link was bad or expired and we say so instead of
-// showing the form
+// showing the form.
+//
+// the link that confirms a demo account's email comes here too, with ?keep=1. that account
+// has never had a password, so the wording is different
 export default function ResetPage() {
   const [ready, setReady] = useState<boolean | null>(null); // null = still checking
+  const [keep, setKeep] = useState(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [loading, setLoading] = useState(false);
@@ -24,7 +28,10 @@ export default function ResetPage() {
   const supabase = createClient();
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setReady(!!data.session));
+    supabase.auth.getSession().then(({ data }) => {
+      setKeep(new URLSearchParams(window.location.search).has("keep"));
+      setReady(!!data.session);
+    });
   }, [supabase.auth]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -38,10 +45,10 @@ export default function ResetPage() {
     try {
       const { error } = await supabase.auth.updateUser({ password });
       if (error) throw error;
-      setMessage({ text: AUTH.passwordUpdated, type: "success" });
+      setMessage({ text: keep ? KEEP.saved : AUTH.passwordUpdated, type: "success" });
       // the recovery session works as a normal session, so this sends them in
       setTimeout(() => {
-        router.push("/");
+        router.push(keep ? "/portfolio" : "/");
         router.refresh();
       }, 1300);
     } catch (err) {
@@ -62,10 +69,10 @@ export default function ResetPage() {
           <Wordmark size="md" />
         </Link>
 
-        <SectionRule label={AUTH.resetKicker} className="mb-7" />
+        <SectionRule label={keep ? KEEP.kicker : AUTH.resetKicker} className="mb-7" />
 
-        <h1 className="display mb-2 text-3xl text-ink">{AUTH.resetTitle}</h1>
-        <p className="mb-8 text-sm leading-relaxed text-ink-2">{AUTH.resetBody}</p>
+        <h1 className="display mb-2 text-3xl text-ink">{keep ? KEEP.title : AUTH.resetTitle}</h1>
+        <p className="mb-8 text-sm leading-relaxed text-ink-2">{keep ? KEEP.passwordBody : AUTH.resetBody}</p>
 
         {ready === null ? (
           <Pending>{AUTH.verifyingLink}</Pending>
@@ -100,7 +107,7 @@ export default function ResetPage() {
               />
             </Field>
             <button type="submit" disabled={loading} className="ctl ctl-primary w-full">
-              {loading ? AUTH.updating : AUTH.updatePassword}
+              {keep ? (loading ? KEEP.saving : KEEP.save) : loading ? AUTH.updating : AUTH.updatePassword}
             </button>
           </form>
         )}

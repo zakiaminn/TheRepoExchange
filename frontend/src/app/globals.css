@@ -282,8 +282,8 @@ body::before {
   position: absolute;
   inset: 0;
   /* narrow: a band between the buttons and the facts row */
-  -webkit-mask-image: linear-gradient(to bottom, transparent 42%, #000 66%, #000 72%, transparent 86%);
-  mask-image: linear-gradient(to bottom, transparent 42%, #000 66%, #000 72%, transparent 86%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 63%, #000 71%, #000 74%, transparent 86%);
+  mask-image: linear-gradient(to bottom, transparent 63%, #000 71%, #000 74%, transparent 86%);
 }
 @media (min-width: 1024px) {
   /* wide: clear of the headline on the left and of the facts row along the

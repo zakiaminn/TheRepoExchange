@@ -3,19 +3,24 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/utils/supabase/client";
 import type { DiscoveryResponse } from "@/lib/api";
 import { Wordmark } from "@/components/Logo";
-import { NAV, STATE, AUTH } from "@/lib/copy";
+import { DemoSignOut } from "@/components/DemoSignOut";
+import { useSessionUser } from "@/lib/useSessionUser";
+import { isDemo } from "@/lib/demo";
+import { NAV, STATE, AUTH, DEMO } from "@/lib/copy";
 
 type TickerSuggestion = { ticker: string; category: string };
 
 // the top bar on every logged-in page: wordmark, search, nav and the account menu. it
 // returns null when there's no session, since the landing page brings its own nav
 export function Header() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authLoading, setAuthLoading] = useState(true);
+  // the header lives in the root layout and only mounts once per page load, so it follows the
+  // session instead of asking for it once
+  const user = useSessionUser();
+  const demo = isDemo(user);
+  const [leaving, setLeaving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -53,19 +58,6 @@ export function Header() {
     };
     load();
   }, []);
-
-  // follows the session instead of asking for it once, since the header lives in the
-  // root layout and only mounts once per page load. the listener fires INITIAL_SESSION
-  // straight away from the stored session, then again on sign-in, sign-out, token
-  // refresh and name changes. it only decides whether to draw the bar, and every page
-  // still checks the user itself
-  useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-      setAuthLoading(false);
-    });
-    return () => subscription.unsubscribe();
-  }, [supabase.auth]);
 
   // dismiss the account menu and the suggestion list on any outside click
   useEffect(() => {
@@ -117,6 +109,7 @@ export function Header() {
   };
 
   const signOut = async () => {
+    if (demo) return setLeaving(true);
     await supabase.auth.signOut();
     window.location.href = "/login";
   };
@@ -124,11 +117,14 @@ export function Header() {
   // visitors get a bar on the pages they can read without an account. the landing page has
   // its own, and the other pages need an account
   const publicPage = pathname === "/listings" || pathname.startsWith("/asset/");
-  if (pathname === "/login" || authLoading || (!user && !publicPage)) return null;
+  if (pathname === "/login" || user === undefined || (!user && !publicPage)) return null;
 
   let initials = "-";
   let displayName = "Account";
-  if (user?.user_metadata) {
+  if (demo) {
+    initials = "D";
+    displayName = DEMO.name;
+  } else if (user?.user_metadata) {
     const first = user.user_metadata.first_name || "";
     const last = user.user_metadata.last_name || "";
     if (first && last) {
@@ -275,7 +271,7 @@ export function Header() {
             <div role="menu" className="menu absolute right-0 top-full z-50 mt-1 w-52 border border-rule-2 bg-paper">
               <div className="border-b border-rule px-3 py-2.5">
                 <div className="label mb-0.5">{NAV.account}</div>
-                <div className="truncate text-[11px] text-ink-2">{user?.email}</div>
+                <div className="truncate text-[11px] text-ink-2">{demo ? DEMO.name : user.email}</div>
               </div>
               <Link
                 href="/settings"
@@ -332,6 +328,8 @@ export function Header() {
           </div>
         </div>
       )}
+
+      {leaving && <DemoSignOut onClose={() => setLeaving(false)} />}
     </header>
   );
 }

@@ -37,7 +37,7 @@ function loadTurnstile(): Promise<void> {
 }
 
 // cloudflare's bot check for the sign-in forms. it stays invisible unless cloudflare wants a
-// click, and passes each token to onToken (null when one expires or the check fails). a token
+// click, and passes each token to onToken (null when one expires, or the check fails or isn't answered). a token
 // works once, so bumping `resetKey` asks for a new one. renders nothing without a site key
 export function Turnstile({
   onToken,
@@ -69,6 +69,7 @@ export function Turnstile({
           callback: (token: string) => handler.current(token),
           "expired-callback": () => handler.current(null),
           "error-callback": () => handler.current(null),
+          "timeout-callback": () => handler.current(null),
           "before-interactive-callback": () => setInteractive(true),
           "after-interactive-callback": () => setInteractive(false),
         });
