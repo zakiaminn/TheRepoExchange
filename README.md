@@ -16,7 +16,7 @@ I built it so every number can be checked. Each listing page shows its price wor
 
 <img src="docs/listing-valuation.png" alt="A listing page: price history, then the valuation worked out line by line from stars, forks, watchers, open PRs, open issues and recency" width="640">
 
-The main listings come from four GitHub searches the worker runs every hour (machine learning, Rust and C++, TypeScript and JavaScript, and repos created in the last 30 days). You can also add any public repo to your own listings. It's priced the same way, and it only shows up on your listings page.
+The main listings come from four GitHub searches the worker runs every hour (machine learning, Rust and C++, TypeScript and JavaScript, and repos created in the last 30 days). Once a new repo passes 30 days it moves to its own section, "More repos". You can also add any public repo to your own listings. It's priced the same way, and it only shows up on your listings page.
 
 ## Pricing
 
@@ -57,7 +57,7 @@ Even money only works if the target isn't a sure thing, so the ledger sets a flo
 - The target has to be at least today's stars, plus the repo's recent daily growth projected to the deadline, plus 1%. So a call is a bet that the repo beats its own trend.
 - Stakes are capped at $10,000 per call and $10,000 across your open calls.
 
-After the deadline, the call is judged on the first star count the worker records. If none comes in within six hours (the repo went private, or was deleted), it's judged on the last count on record. Hiding a repo can't turn a losing call into a refund.
+After the deadline, the call is judged on the first star count the worker records. If the worker prices other listings for six hours and this repo still has no count (it went private, or was deleted), it's judged on the last count on record. Hiding a repo can't turn a losing call into a refund. Hours when the worker isn't running don't count, so an outage can't settle a call on an old number.
 
 The rules are in [ledger/calls.js](ledger/calls.js), with tests in [ledger/calls.test.js](ledger/calls.test.js).
 
@@ -80,6 +80,8 @@ The worker makes a few hundred GitHub requests per run: one per listing for its 
 GitHub Actions can run a workflow on a cron schedule, but GitHub delays those runs when Actions is busy. Between 24 and 27 September the hourly pricing job ran 17 times in 58 hours, with a median gap of almost four hours. Calls need a star count under two hours old, so that kept them closed for most of each gap.
 
 A small Cloudflare Worker in [scheduler/](scheduler/) now keeps the schedule. On the hour it starts the pricing workflow through GitHub's API, at half past it starts call settlement, and every ten minutes it pings the ledger's health check.
+
+Pricing still stopped for 44 days, from 27 September to 10 November. The Worker's GitHub token wasn't allowed to start workflows, so GitHub refused every request, and the only record was in the Worker's own logs. A separate workflow on GitHub's own cron now checks the newest price every few hours and fails if it's more than three hours old, which sends an email. The listings page shows when prices were calculated, and says so when an update is late.
 
 #### One formula in three places
 
@@ -117,7 +119,7 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 
 ## Known issues
 
-- A few repos are listed twice, under an old name and the current one (react/react and facebook/react). The listings page hides the duplicate. The proper fix is keying listings on GitHub's node id.
+- A few repos are listed twice, under an old name and the current one (facebook/react and react/react). The listings page matches them on GitHub's node id and hides one, but both are still priced and each has its own page.
 - Owners can still nudge their own repo's price by opening PRs or issues on it. Log scaling keeps that to a few dollars, which matters most on small repos.
 - Stars can be bought, and nothing here can tell a bought star from a real one. Each star adds $0.001 to a price and stakes are capped, so the most it can win is simulated cash.
 - Calls use even money. The target floor comes from recent growth, so a repo that suddenly takes off can still beat it.
@@ -132,6 +134,7 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 ```
 cd ledger && npm test               # call rules, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
+python3 data-engine/test_worker.py  # blocked, renamed and ageing repos (needs data-engine/requirements.txt)
 ```
 
 ## License
