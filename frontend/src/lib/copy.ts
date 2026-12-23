@@ -147,6 +147,8 @@ export const CALLS = {
     "A call is a prediction that a repository reaches a star target by a date. It settles even-money against the public star count: a correct call returns twice the stake, a wrong one forfeits it.",
   repo: "Repository",
   repoHint: "owner/repo",
+  repoExample: "microsoft/vscode",
+  targetExample: "200000",
   target: "Target stars",
   now: "Now",
   deadline: "Deadline",
@@ -162,7 +164,7 @@ export const CALLS = {
   status: { open: "Open", won: "Won", lost: "Lost", void: "Void" },
   noticeLabel: "How calls settle",
   noticeBody:
-    "A call is judged on the first star count recorded after its deadline, usually within the hour. The target has to clear the repository's recent growth projected to the deadline, so a call is a bet on beating the trend. Settlement is even-money and simulated. A repository that goes private or disappears is judged on its last recorded count.",
+    "A call is judged on the first star count recorded after its deadline, usually within the hour. The lowest target follows the repository's recent growth and the length of the call. On past star counts, a call at the lowest target would have won about three times in ten. Settlement is even-money and simulated. A repository that goes private or disappears is judged on its last recorded count.",
   minTarget: "Minimum",
   targetTooLow: (min: string) => `Target must be at least ${min} stars for that deadline.`,
   overStake: "Stake exceeds purchasing power.",
