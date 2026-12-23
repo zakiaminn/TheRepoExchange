@@ -116,8 +116,10 @@ export default function PortfolioPage() {
 
         {demo && (
           <Notice tone="brand" className="mb-10">
-            {DEMO.portfolio}{" "}
-            <Link href="/listings" className="link">{DEMO.portfolioLink}</Link>.
+            {holdings.length > 0 ? DEMO.portfolio : DEMO.portfolioEmpty}{" "}
+            <Link href="/listings" className="link">
+              {holdings.length > 0 ? DEMO.portfolioLink : DEMO.portfolioEmptyLink}
+            </Link>.
           </Notice>
         )}
 

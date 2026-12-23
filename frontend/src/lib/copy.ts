@@ -324,6 +324,8 @@ export const DEMO = {
   stripKeep: "Add an email to keep it",
   portfolio: `Demo accounts open with shares already bought, in up to ${DEMO_LISTINGS} listings, at the prices then and within the usual limits. The rest is cash.`,
   portfolioLink: "Buy more from the listings",
+  portfolioEmpty: "This demo account holds no shares.",
+  portfolioEmptyLink: "Buy some from the listings",
   leaveTitle: "Delete this demo account?",
   leaveBody:
     "It has no password, so you couldn't sign in to it again. Signing out deletes it, along with its cash, shares, calls and trade history.",
