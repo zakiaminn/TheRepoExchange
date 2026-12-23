@@ -44,10 +44,18 @@ test('running every migration a second time changes nothing', async () => {
     const id = randomUUID();
     await db.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
     await db.query('UPDATE users SET cash_balance = 12.34 WHERE id = $1', [id]);
-    const first = await describeSchema();
+    await db.query(`INSERT INTO repositories (ticker, current_price, category, source) VALUES
+        ('owner/a', 1, 'Machine learning', 'worker'), ('owner/b', 1, 'Rust and C++', 'worker'),
+        ('owner/c', 1, 'TypeScript and JavaScript', 'worker'), ('owner/d', 1, 'New repos', 'worker'),
+        ('owner/e', 1, 'More repos', 'worker'), ('owner/f', 1, 'Go', 'user')`);
+    const schema = await describeSchema();
+    const users = await rows('SELECT * FROM users ORDER BY id');
+    const listings = await rows('SELECT * FROM repositories ORDER BY ticker');
+
     await migrate(db);
-    assert.deepStrictEqual(await describeSchema(), first);
-    assert.deepStrictEqual(await rows('SELECT cash_balance FROM users WHERE id = $1', [id]), [{ cash_balance: '12.34' }]);
+    assert.deepStrictEqual(await rows('SELECT * FROM users ORDER BY id'), users);
+    assert.deepStrictEqual(await rows('SELECT * FROM repositories ORDER BY ticker'), listings);
+    assert.deepStrictEqual(await describeSchema(), schema);
 });
 
 test('signing up opens an account with $100,000, and deleting the user removes it', async () => {
