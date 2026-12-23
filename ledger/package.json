@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node calls.test.js && node limits.test.js && node pricing.test.js",
+    "test": "node calls.test.js && node limits.test.js && node account.test.js && node pricing.test.js",
     "test:integration": "node --test integration/*.test.js",
     "start": "node server.js",
     "dev": "node --watch server.js"

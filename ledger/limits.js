@@ -25,7 +25,7 @@ function buyLimit(stars) {
 function quote({ stars, held, bought }) {
     const limit = buyLimit(stars);
     const left = Math.max(0, cents(limit) - Math.max(cents(held), cents(bought))) / 100;
-    return { limit, shared: isSmall(stars), held: Number(held), bought: Number(bought), left };
+    return { limit, shared: isSmall(stars), held: cents(held) / 100, bought: cents(bought) / 100, left };
 }
 
 // checks a buy against the limit. returns { ok: true } or { ok: false, error }, where the

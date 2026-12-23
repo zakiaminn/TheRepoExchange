@@ -194,6 +194,7 @@ async function startLedger() {
                 ticker, targetStars: target, stake, deadline: new Date(Date.now() + hours * 3600_000).toISOString(),
             }),
             calls: async () => (await get('/api/calls')).body.calls,
+            account: async () => (await get('/api/account')).body,
 
             // straight from the database. cash is text, so it's exact to the cent
             cash: async () => (await db.query('SELECT cash_balance FROM users WHERE id = $1', [id])).rows[0].cash_balance,

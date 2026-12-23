@@ -59,8 +59,9 @@ test('the portfolio shows each holding with its average price paid and the curre
     await user.buy('owner/repo', 1, 10);
     await ledger.priceRepo('owner/repo', { price: 13 });
     await user.buy('owner/repo', 2, 13);
-    assert.deepStrictEqual((await user.get('/api/portfolio/me')).body.portfolio, [
-        { ticker: 'owner/repo', shares: 3, average_price: '12.00', current_price: '13.00' },
+    const { portfolio } = (await user.get('/api/portfolio/me')).body;
+    assert.deepStrictEqual(portfolio.map((h) => ({ ...h, average_price: Number(h.average_price) })), [
+        { ticker: 'owner/repo', shares: 3, average_price: 12, current_price: '13.00' },
     ]);
 });
 

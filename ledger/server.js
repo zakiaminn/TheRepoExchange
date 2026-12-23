@@ -77,6 +77,7 @@ const { computePrice, PRICING_VERSION } = require('./pricing');
 const ADJUSTED_VERSION = `${PRICING_VERSION}-adjusted`;
 const calls = require('./calls');
 const limits = require('./limits');
+const { totals } = require('./account');
 
 const MAX_USER_LISTINGS = 20;
 
@@ -303,14 +304,15 @@ app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 
             // upsert. if they already own this stock, add to it and recalc the avg price as
             // a weighted average: (old shares * old avg price + new shares * new price) /
-            // total shares, which gives the new blended cost basis
+            // total shares, which gives the new blended cost basis. it's only rounded where
+            // it's shown, so shares * average_price stays what was paid
             const portfolioQuery = `
                 INSERT INTO portfolios (user_id, ticker, shares, average_price)
                 VALUES ($1, $2, $3, $4)
                 ON CONFLICT (user_id, ticker)
                 DO UPDATE SET
                     shares = portfolios.shares + $3,
-                    average_price = CAST(((portfolios.shares * portfolios.average_price) + ($3 * $4)) / (portfolios.shares + $3) AS NUMERIC(15,2));
+                    average_price = ((portfolios.shares * portfolios.average_price) + ($3 * $4)) / (portfolios.shares + $3);
             `;
             await client.query(portfolioQuery, [userId, trueTicker, shares, price]);
 
@@ -387,11 +389,18 @@ app.post('/api/sell', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 
             await client.query('UPDATE users SET cash_balance = cash_balance + $1 WHERE id = $2', [totalValue, userId]);
 
-            await client.query('UPDATE portfolios SET shares = shares - $1 WHERE user_id = $2 AND ticker = $3', [shares, userId, trueTicker]);
+            // the average price stays the same on a sale. what these shares cost goes on the
+            // trade, so the profit from it is settled even if the average is scaled later
+            const left = await client.query(
+                `UPDATE portfolios SET shares = shares - $1 WHERE user_id = $2 AND ticker = $3
+                 RETURNING $1::int * average_price AS cost`,
+                [shares, userId, trueTicker]
+            );
 
             await client.query(
-                'INSERT INTO transactions (user_id, ticker, action, shares, execution_price) VALUES ($1, $2, $3, $4, $5)',
-                [userId, trueTicker, 'SELL', shares, price]
+                `INSERT INTO transactions (user_id, ticker, action, shares, execution_price, cost)
+                 VALUES ($1, $2, 'SELL', $3, $4, $5)`,
+                [userId, trueTicker, shares, price, left.rows[0].cost]
             );
 
             return { ticker: trueTicker, price, total: totalValue };
@@ -438,6 +447,64 @@ app.get('/api/portfolio/:userId', authGate, verifyAuth, readLimiter, async (req,
         res.json({ portfolio: result.rows });
     } catch (error) {
         sendError(res, error, 'Portfolio query failed');
+    }
+});
+
+// everything on the portfolio page: the holdings, what the account is worth, and where its gain
+// or loss since it opened came from (see ./account.js). it's one query, so a trade can't land
+// between two of the numbers
+app.get('/api/account', authGate, verifyAuth, readLimiter, async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT u.cash_balance, u.starting_cash, h.*, c.*, s.*
+             FROM users u
+             CROSS JOIN LATERAL (
+                SELECT COALESCE(json_agg(json_build_object(
+                           'ticker', p.ticker, 'shares', p.shares,
+                           'average_price', p.average_price, 'current_price', r.current_price
+                       ) ORDER BY p.shares * r.current_price DESC, p.ticker), '[]') AS holdings,
+                       COALESCE(sum(p.shares * r.current_price), 0) AS positions,
+                       COALESCE(sum(p.shares * p.average_price), 0) AS cost_basis
+                FROM portfolios p JOIN repositories r ON r.ticker = p.ticker
+                WHERE p.user_id = u.id AND p.shares > 0
+             ) h
+             CROSS JOIN LATERAL (
+                SELECT COALESCE(sum(stake) FILTER (WHERE status = 'open'), 0) AS open_stakes,
+                       count(*) FILTER (WHERE status = 'open')::int AS open_calls,
+                       COALESCE(sum(payout - stake) FILTER (WHERE status <> 'open'), 0) AS settled_profit,
+                       count(*) FILTER (WHERE status <> 'open')::int AS settled_calls
+                FROM calls WHERE user_id = u.id
+             ) c
+             CROSS JOIN LATERAL (
+                SELECT COALESCE(sum(shares * execution_price - cost), 0) AS sales_profit,
+                       count(cost)::int AS sales,
+                       (count(*) - count(cost))::int AS sales_without_cost
+                FROM transactions WHERE user_id = u.id AND action = 'SELL'
+             ) s
+             WHERE u.id = $1`,
+            [req.user.id]
+        );
+        const row = result.rows[0];
+        if (!row) throw new TradeError("Account not found.", 404);
+        res.json({
+            startingCash: Number(row.starting_cash),
+            cash: Number(row.cash_balance),
+            positions: Number(row.positions),
+            costBasis: Math.round(Number(row.cost_basis) * 100) / 100,
+            openStakes: Number(row.open_stakes),
+            openCalls: row.open_calls,
+            sales: row.sales,
+            salesWithoutCost: row.sales_without_cost,
+            settledCalls: row.settled_calls,
+            ...totals({
+                cash: row.cash_balance, startingCash: row.starting_cash,
+                positions: row.positions, costBasis: row.cost_basis, openStakes: row.open_stakes,
+                salesProfit: row.sales_profit, saleCount: row.sales, settledProfit: row.settled_profit,
+            }),
+            holdings: row.holdings,
+        });
+    } catch (error) {
+        sendError(res, error, 'Account query failed');
     }
 });
 
