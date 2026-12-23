@@ -99,6 +99,12 @@ The rules are in [ledger/calls.js](ledger/calls.js), with tests in [ledger/calls
 
 The worker makes a few hundred GitHub requests per run: one per listing for its metrics and one for its open PR count. It reads the PR count from the pagination header of a one-item page, so a repo with 5,000 open PRs still costs one request. Rate-limited requests, server errors and dropped connections back off exponentially, and GitHub's `Retry-After` or reset time wins when it sends one. Each listing commits on its own, so a run that gets cut off keeps what it already priced.
 
+#### Dropped connections
+
+A pricing pass takes about seven minutes, and the database connection can drop partway. When it does, the worker reconnects and repeats the listing it was on. A drop can also hide a commit that went through, so the repeat checks for the price point first and a listing never gets two from one pass. If the database stays unreachable for about two minutes the run fails with an error.
+
+On 16 December it didn't do this. One dropped connection ended the run, and every listing after that point kept its old price until the next hour. The [test for it](data-engine/test_worker_db.py) cuts a real connection at each of those moments.
+
 #### Running on the hour
 
 GitHub Actions can run a workflow on a cron schedule, but GitHub delays those runs when Actions is busy. Between 24 and 27 September the hourly pricing job ran 17 times in 58 hours, with a median gap of almost four hours. Calls need a star count under two hours old, so that kept them closed for most of each gap.
@@ -260,6 +266,12 @@ The integration tests run the real ledger against a real Postgres, with a local 
 ```
 docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
 cd ledger && npm run test:integration
+```
+
+The worker's own database tests use the same Postgres. They cut its connection partway through a pass and check that every listing still gets one price:
+
+```
+python3 data-engine/test_worker_db.py
 ```
 
 To use another Postgres (14 or later), set `TEST_DATABASE_URL`. The tests stop if it isn't on your own machine.

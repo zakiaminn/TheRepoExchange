@@ -41,6 +41,8 @@ CATEGORIES = {
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
 MAX_ATTEMPTS = 5
 MAX_WAIT_SECONDS = 300
+# tries at a transaction while the database can't be reached. the waits come to two minutes
+MAX_DB_ATTEMPTS = 7
 
 # the pricing formula is in pricing.py. this module only fetches the raw metrics and
 # hands them to compute_price
@@ -191,7 +193,62 @@ def get_db_connection():
     if not DATABASE_URL:
         # fail loud and early instead of letting psycopg2 throw some cryptic connection error later
         raise ValueError("DATABASE_URL environment variable is not set.")
-    return psycopg2.connect(DATABASE_URL)
+    # these end a connection that has gone silent in about a minute, so it can't hang the run
+    return psycopg2.connect(DATABASE_URL, connect_timeout=10, tcp_user_timeout=30000,
+                            keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+
+
+class DatabaseUnavailable(Exception):
+    """the database still couldn't be reached after the last retry."""
+
+
+class Database:
+    """the worker's connection to postgres. a pass takes minutes and the connection can drop
+    partway, so run() reconnects and repeats the transaction that was cut off."""
+
+    def __init__(self):
+        self.conn = None
+
+    def run(self, work, *args):
+        """runs work(cursor, *args) as one transaction and returns its result. a lost
+        connection can hide a commit that went through, so work has to be safe to repeat. any
+        other database error is rolled back and raised."""
+        for attempt in range(MAX_DB_ATTEMPTS):
+            try:
+                if self.conn is None:
+                    self.conn = get_db_connection()
+                with self.conn.cursor() as cursor:
+                    result = work(cursor, *args)
+                self.conn.commit()
+                return result
+            except psycopg2.Error as e:
+                if self.rollback():
+                    raise
+                error = e
+            logger.warning(f"No database connection ({str(error).strip()}). "
+                           f"Attempt {attempt + 1}/{MAX_DB_ATTEMPTS}.")
+            if attempt < MAX_DB_ATTEMPTS - 1:
+                time.sleep(backoff_seconds(None, attempt))
+        raise DatabaseUnavailable(
+            f"The database couldn't be reached in {MAX_DB_ATTEMPTS} attempts, so this run stopped early."
+        ) from error
+
+    def rollback(self):
+        """undoes a failed transaction. returns False if there's no working connection left."""
+        try:
+            if self.conn is not None:
+                self.conn.rollback()
+                if not self.conn.closed:
+                    return True
+        except psycopg2.Error:
+            pass
+        self.close()
+        return False
+
+    def close(self):
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 
 
 def fetch_repositories_for_category(category_name: str, query: str) -> list:
@@ -218,7 +275,7 @@ def fetch_repositories_for_category(category_name: str, query: str) -> list:
 def record_price(cursor, ticker, m, current_price, priced_at):
     """writes a fresh price and its inputs onto the listing, plus a history point that also
     carries the star count calls are settled against. a listing that isn't new any more moves
-    to "more repos"."""
+    to "more repos". running it again with the same priced_at doesn't add a second point."""
     cursor.execute(
         """
         UPDATE repositories SET
@@ -244,13 +301,25 @@ def record_price(cursor, ticker, m, current_price, priced_at):
     cursor.execute(
         """
         INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
-        VALUES (%s, %s, %s, %s, %s)
+        SELECT %s, %s, %s, %s, %s
+        WHERE NOT EXISTS (SELECT 1 FROM price_history WHERE ticker = %s AND created_at = %s)
         """,
-        (ticker, current_price, m["stars"], PRICING_VERSION, priced_at),
+        (ticker, current_price, m["stars"], PRICING_VERSION, priced_at, ticker, priced_at),
     )
 
 
-def update_known_assets(conn) -> tuple:
+def deactivate(cursor, ticker):
+    """takes a listing off the board. the row stays, so holders can sell at its last price and
+    the next pass that finds the repo again puts it back."""
+    cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
+
+
+def known_listings(cursor):
+    cursor.execute("SELECT ticker, github_node_id FROM repositories")
+    return cursor.fetchall()
+
+
+def update_known_assets(db) -> tuple:
     """phase 1: go through every repo we already know about and refresh its price. each repo
     commits on its own, so a run that gets cut off keeps what it already priced. returns the
     tickers and github ids phase 2 should skip."""
@@ -258,10 +327,7 @@ def update_known_assets(conn) -> tuple:
     known_tickers = set()
     known_ids = set()
 
-    with conn.cursor() as cursor:
-        cursor.execute("SELECT ticker, github_node_id FROM repositories")
-        rows = cursor.fetchall()
-
+    rows = db.run(known_listings)
     if not rows:
         logger.info("No known assets found in database.")
         return known_tickers, known_ids
@@ -272,21 +338,17 @@ def update_known_assets(conn) -> tuple:
         known_ids.add(m["node_id"] if isinstance(m, dict) else node_id)
 
         try:
-            with conn.cursor() as cursor:
-                if m == "missing":
-                    # repo got deleted, blocked, or made private, just mark it inactive
-                    # (we don't delete the row, keeps the history around)
-                    logger.warning(f"Repository {ticker} not found. Marking as inactive.")
-                    cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
-                elif m is None:
-                    logger.error(f"Skipping {ticker} this pass, GitHub couldn't be reached.")
-                else:
-                    record_price(cursor, ticker, m, price_of(m), datetime.now(timezone.utc))
-                    logger.info(f"Updated known asset {ticker} (Stars: {m['stars']}).")
-            conn.commit()
+            if m == "missing":
+                # repo got deleted, blocked, or made private
+                logger.warning(f"Repository {ticker} not found. Marking as inactive.")
+                db.run(deactivate, ticker)
+            elif m is None:
+                logger.error(f"Skipping {ticker} this pass, GitHub couldn't be reached.")
+            else:
+                db.run(record_price, ticker, m, price_of(m), datetime.now(timezone.utc))
+                logger.info(f"Updated known asset {ticker} (Stars: {m['stars']}).")
         except psycopg2.Error as e:
-            # something in the db blew up, roll back this repo and keep going
-            conn.rollback()
+            # something about this repo's data, so the rest still get priced
             logger.error(f"Database error updating {ticker}: {e}")
 
         # pause between repos to stay under github's rate limit
@@ -297,8 +359,50 @@ def update_known_assets(conn) -> tuple:
     return known_tickers, known_ids
 
 
+def save_new_repositories(cursor, category_name, records, promoted, priced_at):
+    """phase 2's writes for one category: the listings to promote and the repos to list."""
+    # a user-added repo that the search now finds becomes a main listing
+    execute_batch(
+        cursor,
+        """
+        UPDATE repositories SET source = 'worker', category = %s
+        WHERE (lower(ticker) = lower(%s) OR github_node_id = %s)
+          AND (source = 'user' OR category = %s)
+        """,
+        promoted,
+    )
+
+    for ticker, m in records:
+        current_price = price_of(m)
+        # on conflict covers the same repo turning up in two categories in one run, and a
+        # transaction that runs again after its commit went through
+        cursor.execute(
+            """
+            INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
+                                      raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
+                                      pushed_at, priced_at, is_active, source, pricing_version,
+                                      github_node_id, github_name)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s, %s, %s)
+            ON CONFLICT (ticker) DO NOTHING
+            """,
+            (ticker, current_price, m["description"], category_name, m["stars"], m["forks"],
+             m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"], priced_at, PRICING_VERSION,
+             m["node_id"], m["name"]),
+        )
+        if cursor.rowcount == 1:
+            # a new listing starts with a single real price point and the chart fills in from
+            # there
+            cursor.execute(
+                """
+                INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (ticker, current_price, m["stars"], PRICING_VERSION, priced_at),
+            )
+
+
 def process_and_upsert_new_repositories(category_name: str, items: list, known_tickers: set,
-                                        known_ids: set, conn):
+                                        known_ids: set, db):
     """phase 2: lists repos we haven't seen before, priced on the same full metrics as phase
     1. a repo someone added from the app that turns up in a search moves onto the main board,
     and one in "more repos" moves to the search's category."""
@@ -323,49 +427,9 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
         time.sleep(1)
 
     try:
-        with conn.cursor() as cursor:
-            # a user-added repo that the search now finds becomes a main listing
-            execute_batch(
-                cursor,
-                """
-                UPDATE repositories SET source = 'worker', category = %s
-                WHERE (lower(ticker) = lower(%s) OR github_node_id = %s)
-                  AND (source = 'user' OR category = %s)
-                """,
-                promoted,
-            )
-
-            priced_at = datetime.now(timezone.utc)
-            for ticker, m in records:
-                current_price = price_of(m)
-                # on conflict covers the same repo turning up in two categories in one run
-                cursor.execute(
-                    """
-                    INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
-                                              raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                              pushed_at, priced_at, is_active, source, pricing_version,
-                                              github_node_id, github_name)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, 'worker', %s, %s, %s)
-                    ON CONFLICT (ticker) DO NOTHING
-                    """,
-                    (ticker, current_price, m["description"], category_name, m["stars"], m["forks"],
-                     m["watchers"], m["open_issues"], m["open_prs"], m["pushed_at"], priced_at, PRICING_VERSION,
-                     m["node_id"], m["name"]),
-                )
-                if cursor.rowcount == 1:
-                    # a new listing starts with a single real price point and the chart fills
-                    # in from there
-                    cursor.execute(
-                        """
-                        INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
-                        VALUES (%s, %s, %s, %s, %s)
-                        """,
-                        (ticker, current_price, m["stars"], PRICING_VERSION, priced_at),
-                    )
-        conn.commit()
+        db.run(save_new_repositories, category_name, records, promoted, datetime.now(timezone.utc))
         logger.info(f"Listed {len(records)} new repositories for {category_name}.")
     except psycopg2.Error as e:
-        conn.rollback()
         logger.error(f"Database error during Phase 2 for {category_name}: {e}")
 
 
@@ -373,10 +437,10 @@ def run_ingestion_pipeline():
     """kicks off the whole pipeline: refresh known repos, then scout for new ones."""
     logger.info("Starting GitHub ingestion pipeline.")
 
-    conn = get_db_connection()
+    db = Database()
     try:
         # phase 1 first so known_tickers is populated before phase 2 checks against it
-        known_tickers, known_ids = update_known_assets(conn)
+        known_tickers, known_ids = update_known_assets(db)
 
         # now go find new stuff
         logger.info("Phase 2: Scouting for new trending assets.")
@@ -384,12 +448,12 @@ def run_ingestion_pipeline():
             logger.info(f"Scouting category: {category_name}")
             items = fetch_repositories_for_category(category_name, query)
             if items:
-                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids, conn)
+                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids, db)
             # pause between categories to stay under github's rate limit
             time.sleep(2)
     finally:
         # always close the connection, even if we blew up somewhere above
-        conn.close()
+        db.close()
         logger.info("Database connection closed.")
 
     logger.info("GitHub ingestion pipeline completed.")
