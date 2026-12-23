@@ -129,13 +129,112 @@ Words are set in Bricolage Grotesque and numbers in Spline Sans Mono, with tabul
 
 - Odds for calls, priced from each repo's star history instead of a flat even money. The worker records that history now.
 
+## Setup
+
+These steps run the whole app on your own machine, with your own database. You need Node 24, Python 3.12, `psql`, and two free accounts:
+
+- **Supabase**, for Postgres and sign-in. Create a project and keep its database password.
+- **GitHub**, for a personal access token. It only reads public repos, so it needs no extra permissions.
+
+#### 1. Database
+
+Press Connect in the Supabase dashboard and copy the session pooler connection string. Put your database password in it, then run every migration in order from the root of the repo:
+
+```
+export DATABASE_URL='postgresql://...'
+cat migrations/*.sql | psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1
+```
+
+This creates the tables and the trigger that opens an account with $100,000 when someone signs up. The files run in one transaction, so a failure leaves nothing half done, and running them again is safe.
+
+#### 2. Environment variables
+
+Each service reads its own file. Git ignores all three.
+
+| File | Variable | Value |
+| --- | --- | --- |
+| `ledger/.env` | `DATABASE_URL` | the connection string from step 1 |
+| | `SUPABASE_URL` | the project's URL |
+| | `SUPABASE_ANON_KEY` | the project's publishable (anon) key |
+| | `CRON_SECRET` | any long random string, sent by whatever settles calls |
+| | `GITHUB_TOKEN` | optional, raises GitHub's limit for repos people add |
+| | `CLIENT_ORIGIN` | optional, the sites allowed to call the ledger, separated by commas (default `http://localhost:3000`) |
+| `data-engine/.env` | `DATABASE_URL` | the same connection string |
+| | `GITHUB_TOKEN` | your GitHub token |
+| `frontend/.env.local` | `NEXT_PUBLIC_SUPABASE_URL` | the project's URL |
+| | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | the project's publishable (anon) key |
+| | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` |
+| | `NEXT_PUBLIC_SITE_URL` | optional, the address used in page metadata |
+| | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | optional, turns on Cloudflare's bot check for sign-in |
+
+#### 3. Prices
+
+The worker finds repos on GitHub, prices them and exits. The first run lists up to 40.
+
+```
+cd data-engine
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python worker.py --once
+```
+
+Without `--once` it keeps running and prices everything once an hour. Calls need that, because a repo only takes calls once it has a day of star counts.
+
+#### 4. Ledger
+
+```
+cd ledger
+npm ci
+npm start
+```
+
+It runs at `http://localhost:8080`, and `/api/discovery` there returns the listings.
+
+To settle calls that are past their deadline, send it the secret from `ledger/.env`:
+
+```
+curl -X POST http://localhost:8080/api/calls/settle -H "x-cron-secret: $CRON_SECRET"
+```
+
+#### 5. Frontend
+
+```
+cd frontend
+npm ci
+npm run dev
+```
+
+Open `http://localhost:3000` and create an account. Until you set up your own email provider, Supabase only sends confirmation emails to members of your Supabase organization, so sign up with that address, or turn off email confirmation in the project's sign-in settings.
+
+Two more parts of sign-in need setting up in Supabase. The Google button needs the Google provider, with `http://localhost:3000/**` in the allowed redirect URLs. Password resets need [frontend/emails/reset-password.html](frontend/emails/reset-password.html) as the reset email's template.
+
+#### Hosting
+
+- **Frontend:** a Vercel project with `frontend` as its root and the variables above.
+- **Ledger:** a Render service from [render.yaml](render.yaml), which lists its variables.
+- **Jobs:** the pricing and settlement workflows read the repository secrets `DATABASE_URL`, `GH_TOKEN_TRX` (the worker's GitHub token) and `CRON_SECRET`. The ledger's address is written in the settlement and watchdog workflows.
+- **Scheduler:** run `npx wrangler deploy` in `scheduler/`, then `npx wrangler secret put GITHUB_TOKEN` with a token that can start workflows (Actions: read and write). `REPO` and `LEDGER_URL` are in [scheduler/wrangler.jsonc](scheduler/wrangler.jsonc).
+
 ## Tests
+
+These need no database. The Python ones need the packages in `data-engine/requirements.txt`.
 
 ```
 cd ledger && npm test               # call rules, plus the fixtures in the Node and TypeScript pricers (Node 24)
 python3 data-engine/test_pricing.py # the fixtures in the Python pricer
-python3 data-engine/test_worker.py  # blocked, renamed and ageing repos (needs data-engine/requirements.txt)
+python3 data-engine/test_worker.py  # blocked, renamed and ageing repos
 ```
+
+The integration tests run the real ledger against a real Postgres, with a local stand-in for Supabase sign-in. They cover trades, calls, settlement, the listings and the migrations, including orders and settlements that arrive at the same moment. Each file creates its own database from `migrations/` and drops it at the end. Start a Postgres on port 55432, give it a few seconds to come up, then run them:
+
+```
+docker run --rm -d --name trx-test-db -p 55432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17
+cd ledger && npm run test:integration
+```
+
+To use another Postgres (14 or later), set `TEST_DATABASE_URL`. The tests stop if it isn't on your own machine.
+
+GitHub runs all of these on every push and pull request, along with the frontend's type check, lint and build ([tests.yml](.github/workflows/tests.yml)).
 
 ## License
 
