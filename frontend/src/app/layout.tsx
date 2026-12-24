@@ -96,6 +96,8 @@ export default function RootLayout({
   return (
     <html
       lang="en"
+      // makes next jump to the top of a new page. in-page links still scroll smoothly
+      data-scroll-behavior="smooth"
       className={`${bricolage.variable} ${spline.variable} h-full`}
     >
       <body className="min-h-full flex flex-col">
