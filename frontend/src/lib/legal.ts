@@ -9,5 +9,5 @@ export const LEGAL = {
   contactEmail: "legal@therepo.exchange",
 
   // shown on every legal page as the effective and last-updated date
-  lastUpdated: "23 December 2026",
+  lastUpdated: "24 December 2026",
 } as const;

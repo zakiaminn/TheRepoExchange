@@ -36,6 +36,7 @@ export default function Privacy() {
         <List
           items={[
             "Account data: the email address you register with and an authentication credential (your password is salted and hashed by our authentication provider; we never see it in plain text).",
+            "Google account data, if you sign in with Google: your name, email address and profile picture. Google doesn't share your password with us.",
             "Demo account data: a random ID and the time the account was opened. A demo account has no email address or password. If you add an email address to keep the account, that address is account data like any other.",
             "Activity data: the simulated orders, positions, balances, and \"calls\" you generate, stored against your account so your portfolio persists between sessions.",
             "Technical data: standard server and security logs such as IP address, browser and device type, and timestamps, generated automatically when you use the service.",
@@ -90,6 +91,13 @@ export default function Privacy() {
             "our bot-check provider (Cloudflare), which receives technical data about your browser and connection when you sign in, open an account or a demo account, or reset a password.",
           ]}
         />
+        <p>
+          The sign-in page also loads Google&apos;s sign-in button, so Google
+          receives technical data about your browser and connection when you
+          open that page. If you sign in with Google, it sends us your name,
+          email address and profile picture, which are stored with your
+          account. Google handles your data under its own privacy policy.
+        </p>
         <p>
           We may also disclose data where we are legally required to, or to
           protect the rights, safety, and security of the service, our users, or

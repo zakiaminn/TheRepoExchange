@@ -241,6 +241,7 @@ Each service reads its own file. Git ignores all three.
 | | `NEXT_PUBLIC_API_URL` | `http://localhost:8080` |
 | | `NEXT_PUBLIC_SITE_URL` | optional, the address used in page metadata |
 | | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | optional, turns on Cloudflare's bot check for sign-in and demo accounts |
+| | `NEXT_PUBLIC_GOOGLE_CLIENT_ID` | optional, the Google provider's client ID, for signing in with Google's own button |
 
 #### 3. Prices
 
@@ -286,7 +287,7 @@ Open `http://localhost:3000` and create an account. Until you set up your own em
 
 Three more parts of sign-in need setting up in Supabase:
 
-- **Google button:** the Google provider, with `http://localhost:3000/**` in the allowed redirect URLs.
+- **Google button:** the Google provider, with `http://localhost:3000/**` in the allowed redirect URLs. To use Google's own button, set `NEXT_PUBLIC_GOOGLE_CLIENT_ID` and add `http://localhost` and `http://localhost:3000` to the Google client's authorized JavaScript origins. Without the variable, or when the button is blocked, sign-in goes through a redirect to Supabase's address.
 - **Password resets:** [frontend/emails/reset-password.html](frontend/emails/reset-password.html) as the reset email's template.
 - **Demo accounts:** [frontend/emails/change-email.html](frontend/emails/change-email.html) as the template for changing an email address, and then anonymous sign-ins turned on. The demo button stays hidden until they are.
 
