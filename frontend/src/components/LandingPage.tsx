@@ -270,7 +270,7 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
           href="#mechanics"
           media={
             <Footage
-              label="A listing's price history"
+              label="How a listing's price is worked out"
               aspect="1240 / 774"
               clip={{ mp4: "/landing/verify.mp4", webm: "/landing/verify.webm", poster: "/landing/verify.jpg" }}
             />

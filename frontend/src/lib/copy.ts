@@ -73,7 +73,7 @@ export const LANDING = {
   phone: {
     kicker: "On a phone",
     title: "Works the same in one hand.",
-    body: "On a phone the order ticket is a sheet you can drag away. Search, buy and check a position without reaching for the top of the screen.",
+    body: "On a phone the order ticket slides up from the bottom of the screen. Set the size with the plus and minus buttons, then confirm. To close it without buying, drag it down.",
   },
   call: {
     kicker: "Call",
