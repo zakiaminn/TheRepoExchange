@@ -39,6 +39,11 @@ type PendingTrade = { ticker: string; quantity: number; price: number; notice?: 
 // prices are recalculated every hour, so two hours without one means an update was missed
 const LATE_MS = 2 * 60 * 60 * 1000;
 
+// the signed-in user and what they added and hold, kept while moving between pages. coming back
+// then draws the whole list at once, so the browser can return to the old scroll position
+type Account = { userId: string | null; mine: Repository[]; portfolio: Holding[] };
+let account: Account = { userId: null, mine: [], portfolio: [] };
+
 // the latest time any listing was priced, or null if the feed doesn't say
 function newestPricing(repos: Repository[]): Date | null {
   const times = repos.map((r) => Date.parse(r.priced_at ?? "")).filter(Number.isFinite);
@@ -66,12 +71,12 @@ export function Board({
   const [message, setMessage] = useState<ToastMessage>(null);
   const [pending, setPending] = useState<PendingTrade>(null);
   const [processing, setProcessing] = useState(false);
-  const [mine, setMine] = useState<Repository[]>([]);
+  const [mine, setMine] = useState<Repository[]>(account.mine);
 
-  const [userId, setUserId] = useState<string | null>(null);
-  const [initializing, setInitializing] = useState(maybeSignedIn);
+  const [userId, setUserId] = useState<string | null>(account.userId);
+  const [initializing, setInitializing] = useState(maybeSignedIn && account.userId === null);
   const [balance, setBalance] = useState<number | null>(null);
-  const [portfolio, setPortfolio] = useState<Holding[]>([]);
+  const [portfolio, setPortfolio] = useState<Holding[]>(account.portfolio);
 
   // the tick: last seen mark per listing, so a poll can tell which figures
   // actually moved and flash only those
@@ -97,7 +102,14 @@ export function Board({
   useEffect(() => {
     const check = async () => {
       const { data: { user } } = await supabase.auth.getUser();
-      setUserId(user?.id ?? null);
+      const id = user?.id ?? null;
+      // someone else, or nobody: what was kept belongs to the last account
+      if (id !== account.userId) {
+        account = { userId: id, mine: [], portfolio: [] };
+        setMine([]);
+        setPortfolio([]);
+      }
+      setUserId(id);
       setInitializing(false);
     };
     check();
@@ -125,7 +137,9 @@ export function Board({
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/portfolio/${userId}`, {
         headers: { Authorization: `Bearer ${session.access_token}` },
       });
-      if (res.ok) setPortfolio((await res.json()).portfolio || []);
+      if (!res.ok) return;
+      account.portfolio = (await res.json()).portfolio || [];
+      setPortfolio(account.portfolio);
     } catch {
       console.error(ERROR.ledger);
     }
@@ -141,6 +155,7 @@ export function Board({
       });
       if (!res.ok) return [];
       const listings: Repository[] = (await res.json()).listings || [];
+      account.mine = listings;
       setMine(listings);
       return listings;
     } catch {
