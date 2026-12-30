@@ -7,7 +7,7 @@ import { createClient } from "@/utils/supabase/client";
 import type { DiscoveryResponse } from "@/lib/api";
 import { Wordmark } from "@/components/Logo";
 import { DemoSignOut } from "@/components/DemoSignOut";
-import { useSessionUser } from "@/lib/useSessionUser";
+import { useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { NAV, STATE, AUTH, DEMO } from "@/lib/copy";
 
