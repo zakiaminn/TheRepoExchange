@@ -20,7 +20,6 @@ import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/l
 type Repository = {
   ticker: string;
   current_price: number;
-  description: string;
   category: string;
   raw_stars: number;
   priced_at?: string | null;

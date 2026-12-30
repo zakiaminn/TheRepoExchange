@@ -33,7 +33,7 @@ test('the board shows each repo once, under its current name, and hides inactive
     const [{ priced_at, ...aged }] = board['More repos'];
     assert.ok(Date.now() - Date.parse(priced_at) < 60_000);
     assert.deepStrictEqual(aged, {
-        ticker: 'owner/aged', current_price: '12.50', description: null, category: 'More repos',
+        ticker: 'owner/aged', current_price: '12.50', category: 'More repos',
         raw_stars: 99000, sparkline: [11, 12.5],
     });
 });
@@ -45,6 +45,9 @@ test('a repo someone added shows on their own listings, and on yours once you bu
 
     assert.deepStrictEqual((await adder.post('/api/listings', { ticker: 'owner/added' })).body, { ticker: 'owner/added', listedOn: 'yours' });
     assert.deepStrictEqual([await mine(adder), await mine(buyer)], [['owner/added'], []]);
+    assert.deepStrictEqual((await adder.get('/api/listings/mine')).body.listings, [
+        { ticker: 'owner/added', current_price: '10.00', category: 'Go', raw_stars: 10000, sparkline: [] },
+    ]);
     await buyer.buy('owner/added', 1, 10);
     assert.deepStrictEqual(await mine(buyer), ['owner/added']);
 });

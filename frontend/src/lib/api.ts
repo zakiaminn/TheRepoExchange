@@ -7,7 +7,6 @@ import type { AssetMetrics, PastReadings } from "./pricing";
 export type ListingRow = {
   ticker: string;
   current_price: number | string;
-  description?: string;
   raw_stars?: number | string;
   priced_at?: string | null;
   sparkline?: number[];
