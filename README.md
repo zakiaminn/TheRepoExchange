@@ -144,13 +144,13 @@ Then pricing stopped for 44 days, from 27 September to 10 November. The Worker's
 
 GitHub lets an owner rename a repo and then give its old name to another one. The worker used to price whichever repo had a listing's name. So an owner could list a tiny repo for a few dollars, buy it, rename a bigger one into its place and sell at the bigger one's price.
 
-Now each listing keeps GitHub's id for the repo it started with, which a rename doesn't change. When the name leads to a different id, the listing comes down: it gets no new prices and can't be bought, and anyone holding it can sell at its last price. It comes back if the first repo gets its name back.
+Now each listing keeps GitHub's id for the repo it started with, which a rename doesn't change. When the name leads to a different id, the listing comes down: it gets no new prices and can't be bought, and anyone holding it can sell at its last price. If the first repo gets its name back, the listing is back within a day.
 
 #### Failures partway through a pass
 
 A pricing pass used to make a few hundred GitHub requests, one after another, and take six or seven minutes. Now it reads 25 repos per request. Rate-limited requests, server errors and dropped connections are tried again after a growing delay, or after the wait GitHub asks for when it gives one. If a batch still fails, the rest of that pass reads one repo at a time, the way it used to. Each listing commits on its own, so a run that gets cut off keeps what it already priced.
 
-A batch can't tell a deleted repo from a blocked one, and it can come back with an error for one repo and numbers for the others. So a listing only comes down once a request for that repo alone confirms it's deleted, private, blocked or replaced.
+A batch can't tell a deleted repo from a blocked one, and it can come back with an error for one repo and numbers for the others. So a listing only comes down once a request for that repo alone confirms it's deleted, private, blocked or replaced. After that the worker looks for it once a day, or every hour if someone holds shares in it, has an open call on it, or it came down less than a day ago.
 
 The database connection can drop too. On 16 December one dropped connection ended the run, and every listing after that point kept its old price until the next hour. Now the worker reconnects and repeats the listing it was on. A drop can hide a commit that went through, so the repeat looks for the price point first, and a listing never gets two from one pass. [The test](data-engine/test_worker_db.py) cuts a real connection at each of those moments.
 

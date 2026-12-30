@@ -467,12 +467,26 @@ def record_price(cursor, ticker, m):
 
 def deactivate(cursor, ticker):
     """takes a listing off the board. the row stays, so holders can sell at its last price, and
-    a later pass that finds the repo there again puts it back."""
-    cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
+    a later pass that finds the repo there again puts it back. updated_at is when it was last
+    looked for."""
+    cursor.execute("UPDATE repositories SET is_active = FALSE, updated_at = now() WHERE ticker = %s", (ticker,))
 
 
 def known_listings(cursor):
-    cursor.execute("SELECT ticker, github_node_id FROM repositories")
+    """every listing's ticker and github id, and whether to read it this pass. an inactive one is
+    looked for once a day, or every pass while it has been gone for less than a day, someone
+    holds it or it has an open call. 22 hours leaves time for a pass that fails or starts late."""
+    cursor.execute(
+        """
+        SELECT ticker, github_node_id,
+               is_active
+               OR updated_at IS NULL OR updated_at < now() - interval '22 hours'
+               OR priced_at > now() - interval '1 day'
+               OR EXISTS (SELECT 1 FROM portfolios p WHERE p.ticker = r.ticker AND p.shares > 0)
+               OR EXISTS (SELECT 1 FROM calls c WHERE c.ticker = r.ticker AND c.status = 'open')
+        FROM repositories r
+        """
+    )
     return cursor.fetchall()
 
 
@@ -509,18 +523,20 @@ def refresh_listings(db, github, listings, known_ids):
 
 
 def update_known_assets(db, github) -> tuple:
-    """phase 1: go through every repo we already know about and refresh its price. returns the
-    tickers and github ids phase 2 should skip."""
+    """phase 1: go through the repos we already know about and refresh their prices. returns the
+    tickers and github ids phase 2 should skip, and the inactive listings that weren't due."""
     logger.info("Phase 1: Updating known assets.")
     known_ids = set()
-    listings = dict(db.run(known_listings))
-    known_tickers = {ticker.lower() for ticker in listings}
+    due, resting = {}, {}
+    for ticker, node_id, is_due in db.run(known_listings):
+        (due if is_due else resting)[ticker] = node_id
+    known_tickers = {ticker.lower() for ticker in (*due, *resting)}
     if not known_tickers:
         logger.info("No known assets found in database.")
 
-    refresh_listings(db, github, listings, known_ids)
-    logger.info(f"Phase 1 complete. {len(listings)} listings checked.")
-    return known_tickers, known_ids
+    refresh_listings(db, github, due, known_ids)
+    logger.info(f"Phase 1 complete. {len(due)} listings checked, {len(resting)} inactive ones not due.")
+    return known_tickers, known_ids, resting
 
 
 def save_new_repositories(cursor, category_name, records, promoted):
@@ -571,16 +587,32 @@ def save_new_repositories(cursor, category_name, records, promoted):
             )
 
 
+def full_name(item):
+    """the owner/repo of a search result."""
+    return item.get("full_name") or f"{item.get('owner', {}).get('login', '')}/{item.get('name', '')}"
+
+
 def process_and_upsert_new_repositories(category_name: str, items: list, known_tickers: set,
-                                        known_ids: set, db, github):
+                                        known_ids: set, resting: dict, db, github):
     """phase 2: lists repos we haven't seen before, priced on the same full metrics as phase
     1. a repo someone added from the app that turns up in a search moves onto the main board,
     and one in "more repos" moves to the search's category."""
+    # an inactive listing that wasn't due is checked after all when a search finds its repo or its
+    # name, because what happens to the search result depends on it
+    names = {full_name(item).lower() for item in items}
+    found = {
+        ticker: node_id for ticker, node_id in resting.items()
+        if ticker.lower() in names or any(
+            is_same_repo(node_id, {"node_id": item.get("node_id"), "number": item.get("id")}) for item in items)
+    }
+    refresh_listings(db, github, found, known_ids)
+    for ticker in found:
+        del resting[ticker]
+
     new = []
     promoted = []
     for item in items:
-        ticker = item.get("full_name") or f"{item.get('owner', {}).get('login', '')}/{item.get('name', '')}"
-
+        ticker = full_name(item)
         # already tracking this one, maybe under an old name. phase 1 already refreshed its price
         if ticker.lower() in known_tickers or item.get("node_id") in known_ids:
             promoted.append((category_name, item.get("node_id"), ticker, MORE_REPOS))
@@ -611,7 +643,7 @@ def run_ingestion_pipeline():
     github = RepoReader()
     try:
         # phase 1 first so known_tickers is populated before phase 2 checks against it
-        known_tickers, known_ids = update_known_assets(db, github)
+        known_tickers, known_ids, resting = update_known_assets(db, github)
 
         # now go find new stuff
         logger.info("Phase 2: Scouting for new trending assets.")
@@ -619,7 +651,8 @@ def run_ingestion_pipeline():
             logger.info(f"Scouting category: {category_name}")
             items = fetch_repositories_for_category(category_name, query)
             if items:
-                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids, db, github)
+                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids,
+                                                    resting, db, github)
     finally:
         # always close the connection, even if we blew up somewhere above
         db.close()

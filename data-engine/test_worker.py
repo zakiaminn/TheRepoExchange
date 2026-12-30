@@ -65,7 +65,7 @@ class Recorder:
 
     def run(self, work, *args):
         if work is worker.known_listings:
-            return [("owner/repo", self.node_id)]
+            return [("owner/repo", self.node_id, True)]
         self.done.append(work.__name__)
 
 
@@ -77,7 +77,7 @@ def update(listed_id, **repo):
     for token in ("stubbed", None):
         worker.GITHUB_TOKEN = token
         db = Recorder(listed_id)
-        _, known_ids = worker.update_known_assets(db, worker.RepoReader())
+        _, known_ids, _ = worker.update_known_assets(db, worker.RepoReader())
         results.append((db.done, known_ids))
     worker.GITHUB_TOKEN = "stubbed"
     return results[0] if results[0] == results[1] else results

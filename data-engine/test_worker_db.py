@@ -1,7 +1,8 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
-connection drops partway, when a listing's name passes to another repo, and when a batch fails. the
-worker connects through a small proxy that can cut it off at a chosen moment. github is stubbed.
-plain python, exits non-zero on failure. local_postgres.py sets up the database.
+connection drops partway, when a listing's name passes to another repo, when a batch fails, and
+when an inactive listing's repo comes back. the worker connects through a small proxy that can cut
+it off at a chosen moment. github is stubbed. plain python, exits non-zero on failure.
+local_postgres.py sets up the database.
 """
 
 import os
@@ -379,6 +380,75 @@ def test_failed_batch():
     worker.BATCH_SIZE = 25
 
 
+def test_inactive():
+    user = "00000000-0000-0000-0000-000000000001"
+
+    def gone(ticker, days, checked_hours):
+        """makes a listing inactive: last priced this long ago, and last looked for this long ago."""
+        query("""UPDATE repositories SET is_active = FALSE, priced_at = now() - %s * interval '1 day',
+                                         updated_at = now() - %s * interval '1 hour' WHERE ticker = %s""",
+              (days, checked_hours, ticker))
+
+    def looked_for(github):
+        """the listings a pass read."""
+        return sorted(name for batch in github.batches for name in batch)
+
+    def active():
+        return [ticker for ticker, in query("SELECT ticker FROM repositories WHERE is_active ORDER BY ticker")]
+
+    names = ["o/active", "o/due", "o/held", "o/just-gone", "o/open-call", "o/resting", "o/sold", "o/unreadable"]
+    list_repos(*((name, f"R_{name}") for name in names))
+    query("INSERT INTO auth.users (id) VALUES (%s)", (user,))
+    query("""INSERT INTO portfolios (user_id, ticker, shares, average_price)
+             VALUES (%s, 'o/held', 3, 2.00), (%s, 'o/sold', 0, 2.00)""", (user, user))
+    query("""INSERT INTO calls (user_id, ticker, target_stars, stake, deadline)
+             VALUES (%s, 'o/open-call', 10, 1, now() + interval '1 day')""", (user,))
+    for ticker, days, hours in (("o/due", 9, 23), ("o/held", 9, 1), ("o/just-gone", 0.9, 1), ("o/open-call", 9, 1),
+                                ("o/resting", 9, 21), ("o/sold", 9, 21), ("o/unreadable", 9, 23)):
+        gone(ticker, days, hours)
+
+    checked = ["o/active", "o/due", "o/held", "o/just-gone", "o/open-call", "o/unreadable"]
+    github = GitHub(repo("o/active", "R_o/active"), refused={"o/unreadable": Response(403)})
+    run_pass(github)
+    check("an inactive listing rests for a day, unless it just went, is held or has a call", looked_for(github), checked)
+    checked.remove("o/due")
+    github = GitHub(repo("o/active", "R_o/active"), refused={"o/unreadable": Response(403)})
+    run_pass(github)
+    check("the next pass leaves out what was looked for, but not what it couldn't read", looked_for(github), checked)
+    check("and only the active one is on the board", active(), ["o/active"])
+
+    query("UPDATE repositories SET updated_at = now() - interval '22 hours 5 minutes' WHERE ticker IN ('o/due', 'o/sold')")
+    query("UPDATE repositories SET pricing_version = 'PRICING-2' WHERE ticker = 'o/held'")
+    run_pass(GitHub(*(repo(name, f"R_{name}") for name in names)))
+    check("a repo that's public again is back within the day", active(), [n for n in names if n != "o/resting"])
+    price, average = query("""SELECT r.current_price, p.average_price FROM repositories r JOIN portfolios p USING (ticker)
+                              WHERE r.ticker = 'o/held'""")[0]
+    check("and someone holding it is up or down by as much as before", (str(price), float(average)), ("4.50", 9.0))
+
+    # what a search finds, when its listing isn't due
+    listed = (("o/back", "R_back"), ("o/no-id", None), ("o/taken", "R_first"), ("o/quiet", "R_quiet"))
+    list_repos(*listed)
+    query("UPDATE repositories SET source = 'user'")
+    for ticker, _ in listed:
+        gone(ticker, 9, 1)
+    back, no_id, first = repo("o/moved", "R_back"), repo("o/no-id", "R_no-id"), repo("o/first", "R_first")
+    big = repo("O/Taken", "R_big", stars=10000)
+    github = GitHub(big, no_id, first, back, found=[back, big, no_id, first])
+    github.repos["o/back"], github.repos["o/taken"] = back, big
+    run_pass(github)
+    rows = query("SELECT ticker, github_node_id, is_active, source, raw_stars FROM repositories ORDER BY ticker")
+    check("a search that finds a resting listing's repo or name gets it checked", rows, [
+        ("o/back", "R_back", True, "worker", 0),     # public again under a new name: priced and promoted
+        ("o/first", "R_first", True, "worker", 0),   # lost its name to a bigger repo: listed under the new one
+        ("o/no-id", "R_no-id", True, "worker", 0),   # public again, and it never had an id
+        ("o/quiet", "R_quiet", False, "user", 1),    # not in the search, so not looked for
+        ("o/taken", "R_first", False, "user", 1),    # the bigger repo isn't priced or promoted here
+    ])
+    check("and each is priced once", query("SELECT ticker, count(*) FROM price_history GROUP BY 1 ORDER BY 1"),
+          [("o/back", 1), ("o/first", 1), ("o/no-id", 1)])
+    check("the one that isn't in it isn't read", "o/quiet" in looked_for(github), False)
+
+
 def test_database_down():
     worker.GITHUB_TOKEN = None
     github = four_repos(during={"o/b": lambda: proxy.cut_at(b"UPDATE", down=True)})
@@ -414,6 +484,7 @@ with test_database(server) as (connection, query):
     print("\nboth:")
     test_batches()
     test_failed_batch()
+    test_inactive()
     test_database_down()
 
 if failures:
