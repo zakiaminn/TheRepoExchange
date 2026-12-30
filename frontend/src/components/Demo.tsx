@@ -1,15 +1,50 @@
 "use client";
 
-import { createContext, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { isAuthError } from "@supabase/supabase-js";
 import { createClient } from "@/utils/supabase/client";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
 import { DEMO, ERROR } from "@/lib/copy";
+import { useSessionUser } from "@/lib/session";
 
 const DemoOffer = createContext(false);
 
+// what this tab last heard about demo accounts being on offer
+let lastHeard = false;
+
 // tells everything inside it whether demo accounts are on offer
 export function DemoProvider({ offered, children }: { offered: boolean; children: ReactNode }) {
+  useEffect(() => {
+    lastHeard = offered;
+  }, [offered]);
+  return <DemoOffer.Provider value={offered}>{children}</DemoOffer.Provider>;
+}
+
+// the same for a page whose html is kept, where the server's answer would go out of date. it opens
+// with what this tab last heard, and asks the ledger when there's a visitor to offer one to
+export function KeptPageDemoProvider({ children }: { children: ReactNode }) {
+  const visitor = useSessionUser() === null;
+  const [offered, setOffered] = useState(() => lastHeard);
+
+  useEffect(() => {
+    if (!visitor) return;
+    let current = true;
+    const ask = async () => {
+      try {
+        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/demo`);
+        if (!res.ok) return;
+        lastHeard = (await res.json()).available === true;
+        if (current) setOffered(lastHeard);
+      } catch {
+        // the ledger can't be reached, so the last answer stays
+      }
+    };
+    ask();
+    return () => {
+      current = false;
+    };
+  }, [visitor]);
+
   return <DemoOffer.Provider value={offered}>{children}</DemoOffer.Provider>;
 }
 

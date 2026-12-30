@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { DemoProvider } from "@/components/Demo";
-import { demoOffered } from "@/lib/snapshot";
+import { KeptPageDemoProvider } from "@/components/Demo";
 import { SITE_NAME, abs } from "@/lib/site";
 
 type Params = { owner: string; repo: string };
@@ -41,6 +40,12 @@ export async function generateMetadata({
   };
 }
 
-export default async function AssetLayout({ children }: { children: React.ReactNode }) {
-  return <DemoProvider offered={await demoOffered()}>{children}</DemoProvider>;
+// anyone can type any address, so none are made at build time. each one is made the first time
+// it's asked for and kept until the next deploy, so everyone gets the same html
+export function generateStaticParams(): Params[] {
+  return [];
+}
+
+export default function AssetLayout({ children }: { children: React.ReactNode }) {
+  return <KeptPageDemoProvider>{children}</KeptPageDemoProvider>;
 }
