@@ -77,6 +77,9 @@ const { computePrice, pastStars, PRICING_VERSION } = require('./pricing');
 // scaled to PRICING-2
 const PREVIOUS_VERSION = 'PRICING-2';
 const ADJUSTED_VERSION = 'PRICING-2-adjusted';
+// when the oldest prices a chart can draw were recorded: the backfill in data-engine/backfill.py
+// adjusted none from before this (FORMULA_SWITCH there)
+const CHART_START = '2026-08-27T16:00:00Z';
 const calls = require('./calls');
 const limits = require('./limits');
 const { totals } = require('./account');
@@ -805,8 +808,9 @@ async function readingsBefore(db, ticker) {
 
 // price history for the chart on the asset page, plus the numbers behind the current price.
 // public and read-only. the chart draws one point per day, so this sends the last price of each
-// day. prices from before a formula change are scaled by the listing's own price change at it.
-// `scaled` on a point is how many of the changes in `adjustments`, newest first, it was scaled by
+// day, found with one index lookup per day. prices from before a formula change are scaled by the
+// listing's own price change at it. `scaled` on a point is how many of the changes in
+// `adjustments`, newest first, it was scaled by
 app.get('/api/history/:owner/:repo', publicLimiter, async (req, res) => {
     const ticker = `${req.params.owner}/${req.params.repo}`;
 
@@ -827,15 +831,20 @@ app.get('/api/history/:owner/:repo', publicLimiter, async (req, res) => {
 
         const [points, switches, readings] = await Promise.all([
             pool.query(
-                `SELECT time, value, pricing_version FROM (
-                    SELECT DISTINCT ON (created_at::date)
-                           TO_CHAR(created_at, 'YYYY-MM-DD') AS time, price AS value, created_at, pricing_version
-                    FROM price_history
+                `SELECT TO_CHAR(p.created_at, 'YYYY-MM-DD') AS time, p.price AS value, p.pricing_version
+                 FROM (
+                    SELECT min(created_at)::date AS first, max(created_at)::date AS last
+                    FROM price_history WHERE ticker = $1 AND created_at >= $5
+                 ) span
+                 CROSS JOIN LATERAL generate_series(0, span.last - span.first) AS d (n)
+                 CROSS JOIN LATERAL (
+                    SELECT price, pricing_version, created_at FROM price_history
                     WHERE ticker = $1 AND pricing_version IN ($2, $3, $4)
-                    ORDER BY created_at::date, created_at DESC
-                 ) daily
-                 ORDER BY created_at ASC`,
-                [asset.ticker, PRICING_VERSION, PREVIOUS_VERSION, ADJUSTED_VERSION]
+                      AND created_at >= span.first + d.n AND created_at < span.first + d.n + 1
+                    ORDER BY created_at DESC LIMIT 1
+                 ) p
+                 ORDER BY p.created_at ASC`,
+                [asset.ticker, PRICING_VERSION, PREVIOUS_VERSION, ADJUSTED_VERSION, CHART_START]
             ),
             pool.query(
                 `SELECT DISTINCT ON (to_version) to_version, switched_at, ratio FROM price_adjustments
