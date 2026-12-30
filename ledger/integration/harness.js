@@ -1,6 +1,6 @@
 // runs the real ledger against a real postgres for the integration tests. each test file gets
 // its own database, built from migrations/ and dropped at the end, and its own server.
-// supabase auth is a small local http server where a user's token is their id, and github is
+// supabase auth is a small local http server that signs tokens with its own key, and github is
 // another one that knows the repos a test gives it.
 //
 // TEST_DATABASE_URL picks the postgres server, and it has to be a local one
@@ -15,6 +15,7 @@ const path = require('path');
 const { setTimeout: sleep } = require('timers/promises');
 const { Client, Pool } = require('pg');
 const { PRICING_VERSION } = require('../pricing');
+const { makeKey, claimsFor, signToken, readToken } = require('./tokens');
 
 const DEFAULT_URL = 'postgres://postgres@localhost:55432/postgres';
 const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
@@ -82,23 +83,41 @@ async function migrate(db, pick = () => true) {
     }
 }
 
-// answers supabase's "who is this token for" request for the users in `tokens`, from the
-// database like supabase does, and its public settings from `settings`
-async function startAuth(tokens, settings, db) {
-    const server = http.createServer(async (req, res) => {
+// answers for supabase's auth api: the public key its tokens are signed with, whose token one is,
+// from the database like supabase does, and its public settings from `settings`. `asked` counts
+// the times it was asked about a token, and nobody can read the key while `published` is false
+async function startAuth(settings, db) {
+    const key = makeKey();
+    const signedOut = new Set();
+    const auth = { key, asked: 0, published: true };
+
+    const server = auth.server = http.createServer(async (req, res) => {
         const send = (status, body) => {
             res.writeHead(status, { 'content-type': 'application/json' });
             res.end(JSON.stringify(body));
         };
         if (req.url === '/auth/v1/settings') return send(200, settings);
-        const id = (req.headers.authorization || '').replace('Bearer ', '');
-        const user = req.url === '/auth/v1/user' && tokens.has(id)
-            && (await db.query('SELECT id, email, is_anonymous, created_at FROM auth.users WHERE id = $1', [id])).rows[0];
+        if (req.url === '/auth/v1/.well-known/jwks.json') {
+            return auth.published ? send(200, { keys: [key.jwk] }) : send(500, { msg: 'unavailable' });
+        }
+        if (req.url !== '/auth/v1/user') return send(404, {});
+
+        auth.asked += 1;
+        const claims = readToken((req.headers.authorization || '').replace('Bearer ', ''), key);
+        const user = claims && claims.aud === 'authenticated' && !signedOut.has(claims.sub)
+            && (await db.query('SELECT id, email, is_anonymous, created_at FROM auth.users WHERE id = $1', [claims.sub])).rows[0];
         if (user) send(200, { ...user, aud: 'authenticated', role: 'authenticated' });
         else send(403, { code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' });
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
-    return server;
+
+    auth.issuer = `http://127.0.0.1:${server.address().port}/auth/v1`;
+    // a token for a user. `changes` replaces its claims, and `options` how it's signed
+    auth.tokenFor = (user, changes, { key: signer = key, ...options } = {}) =>
+        signToken(claimsFor(user, auth.issuer, changes), signer, options);
+    // ends a user's sessions, like signing out does. their tokens stay the same
+    auth.signOut = (user) => signedOut.add(user.id);
+    return auth;
 }
 
 // answers for github's api from `repos`, a map of the names that work to the repo each leads to.
@@ -155,7 +174,6 @@ async function startServer(databaseUrl, authPort, githubPort) {
 async function startLedger() {
     const database = await createDatabase();
     const { db } = database;
-    const tokens = new Set();
     const settings = { external: { anonymous_users: true }, disable_signup: false };
     const github = new Map();
     let auth, githubApi, server;
@@ -165,7 +183,7 @@ async function startLedger() {
             server.child.kill();
             await once(server.child, 'exit');
         }
-        for (const stub of [auth, githubApi].filter(Boolean)) {
+        for (const stub of [auth?.server, githubApi].filter(Boolean)) {
             stub.closeAllConnections();
             stub.close();
         }
@@ -174,9 +192,9 @@ async function startLedger() {
 
     try {
         await migrate(db);
-        auth = await startAuth(tokens, settings, db);
+        auth = await startAuth(settings, db);
         githubApi = await startGitHub(github);
-        server = await startServer(database.url, auth.address().port, githubApi.address().port);
+        server = await startServer(database.url, auth.server.address().port, githubApi.address().port);
     } catch (error) {
         await stop();
         throw error;
@@ -204,17 +222,15 @@ async function startLedger() {
     // replaces the $100,000 it starts with, and a `demo` account has no email
     async function signUp({ cash, demo = false } = {}) {
         const id = randomUUID();
-        tokens.add(id);
-        await db.query(
-            'INSERT INTO auth.users (id, email, is_anonymous) VALUES ($1, $2, $3)',
-            [id, demo ? null : `${id}@example.test`, demo]
-        );
+        const email = demo ? undefined : `${id}@example.test`;
+        await db.query('INSERT INTO auth.users (id, email, is_anonymous) VALUES ($1, $2, $3)', [id, email, demo]);
+        const token = auth.tokenFor({ id, email, demo });
         if (cash !== undefined) await db.query('UPDATE users SET cash_balance = $2, starting_cash = $2 WHERE id = $1', [id, cash]);
 
-        const get = (route) => request('GET', route, { token: id });
-        const post = (route, body) => request('POST', route, { token: id, body });
+        const get = (route) => request('GET', route, { token });
+        const post = (route, body) => request('POST', route, { token, body });
         return {
-            id, get, post,
+            id, token, get, post,
             buy: (ticker, shares, expectedPrice) => post('/api/buy', { ticker, shares, expectedPrice }),
             sell: (ticker, shares, expectedPrice) => post('/api/sell', { ticker, shares, expectedPrice }),
             openCall: (ticker, { target, stake, hours = 48 }) => post('/api/calls', {
@@ -346,7 +362,7 @@ async function startLedger() {
     };
 
     return {
-        db, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo, elapse, settle,
+        db, auth, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo, elapse, settle,
         removeDemos, discovery, waiting, lockAccount, atOnce, reset, stop,
     };
 }

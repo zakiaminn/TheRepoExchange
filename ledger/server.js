@@ -84,6 +84,7 @@ const calls = require('./calls');
 const limits = require('./limits');
 const { totals } = require('./account');
 const demo = require('./demo');
+const { tokenChecker } = require('./auth');
 
 const MAX_USER_LISTINGS = 20;
 
@@ -188,21 +189,29 @@ const supabaseUrl = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE
 const supabaseKey = process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
 const supabase = createClient(supabaseUrl, supabaseKey);
 
-// middleware that checks the authorization header, validates the jwt against supabase,
-// and sticks the user object onto req so the route handlers can use it. anything that
-// touches money or a user's portfolio runs through this first
-const verifyAuth = async (req, res, next) => {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ error: "You're signed out. Sign in again to continue." });
-    }
+const checkToken = tokenChecker(supabaseUrl);
 
-    const token = authHeader.split(' ')[1];
+// the token from the authorization header, or null
+function bearerToken(req) {
+    const header = req.headers.authorization;
+    return header && header.startsWith('Bearer ') ? header.split(' ')[1] : null;
+}
+
+const SIGNED_OUT = "You're signed out. Sign in again to continue.";
+const SESSION_EXPIRED = "Your session expired. Sign in again to continue.";
+
+// middleware that asks supabase whose token it is and puts the user on req. a session that was
+// signed out or an account that was deleted is refused right away, so every route that writes or
+// deletes something runs through this
+const verifyAuth = async (req, res, next) => {
+    const token = bearerToken(req);
+    if (token === null) return res.status(401).json({ error: SIGNED_OUT });
+
     try {
         const { data, error } = await supabase.auth.getUser(token);
         if (error || !data.user) {
             console.warn(`[Auth] Token validation failed: ${error ? error.message : "No user found"}`);
-            return res.status(401).json({ error: "Your session expired. Sign in again to continue." });
+            return res.status(401).json({ error: SESSION_EXPIRED });
         }
         req.user = data.user;
         next();
@@ -210,6 +219,26 @@ const verifyAuth = async (req, res, next) => {
         console.error(`[Auth] Supabase unreachable: ${error.message}`);
         res.status(503).json({ error: "Sign-in check failed. Try again in a moment." });
     }
+};
+
+// the same for routes that only read the account's own data, but the token is checked here, so it
+// works until it expires, even after signing out. supabase is only asked about a token that can't
+// be checked here. the only thing sure to be on req.user is the id
+const verifyRead = async (req, res, next) => {
+    const token = bearerToken(req);
+    if (token === null) return res.status(401).json({ error: SIGNED_OUT });
+
+    const { userId, refused, unsure } = await checkToken(token);
+    if (userId) {
+        req.user = { id: userId };
+        return next();
+    }
+    if (refused) {
+        console.warn(`[Auth] Token refused: ${refused}`);
+        return res.status(401).json({ error: SESSION_EXPIRED });
+    }
+    console.warn(`[Auth] Asking Supabase about a token: ${unsure}`);
+    return verifyAuth(req, res, next);
 };
 
 // finds a listing however the ticker was typed. returns the row or null
@@ -365,7 +394,7 @@ app.post('/api/buy', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 });
 
 // the buying limit for a repo and how much of it the account has used, for the order ticket
-app.get('/api/limits/:owner/:repo', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/limits/:owner/:repo', authGate, verifyRead, readLimiter, async (req, res) => {
     const ticker = `${req.params.owner}/${req.params.repo}`;
     if (!isValidTicker(ticker)) {
         return res.status(400).json({ error: "Invalid repository format." });
@@ -439,7 +468,7 @@ app.post('/api/sell', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 });
 
 // just returns how much cash the logged in user has, used for the "purchasing power" display
-app.get('/api/balance/:userId', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/balance/:userId', authGate, verifyRead, readLimiter, async (req, res) => {
     // req.params.userId is ignored. the id comes from the verified token, so changing the
     // url can't read someone else's balance
     const userId = req.user.id;
@@ -459,7 +488,7 @@ app.get('/api/balance/:userId', authGate, verifyAuth, readLimiter, async (req, r
 
 // returns everything the user currently owns, joined against repositories so we can send
 // back the live current price alongside their average entry price
-app.get('/api/portfolio/:userId', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/portfolio/:userId', authGate, verifyRead, readLimiter, async (req, res) => {
     const userId = req.user.id; // verified token id, not the url param, same as balance
 
     try {
@@ -479,7 +508,7 @@ app.get('/api/portfolio/:userId', authGate, verifyAuth, readLimiter, async (req,
 // everything on the portfolio page: the holdings, what the account is worth, and where its gain
 // or loss since it opened came from (see ./account.js). it's one query, so a trade can't land
 // between two of the numbers
-app.get('/api/account', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/account', authGate, verifyRead, readLimiter, async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT u.cash_balance, u.starting_cash, h.*, c.*, s.*
@@ -578,7 +607,7 @@ async function callQuote(db, ticker, userId) {
     };
 }
 
-app.get('/api/calls/quote/:owner/:repo', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/calls/quote/:owner/:repo', authGate, verifyRead, readLimiter, async (req, res) => {
     const ticker = `${req.params.owner}/${req.params.repo}`;
     if (!isValidTicker(ticker)) {
         return res.status(400).json({ error: "Invalid repository format." });
@@ -653,7 +682,7 @@ app.post('/api/calls', authGate, verifyAuth, tradeLimiter, async (req, res) => {
 
 // lists the logged-in user's calls, open ones first, then by deadline. keyed off the
 // verified token id
-app.get('/api/calls', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/calls', authGate, verifyRead, readLimiter, async (req, res) => {
     const userId = req.user.id;
     try {
         const result = await pool.query(
@@ -1070,7 +1099,7 @@ async function sparklines(db, tickers) {
 }
 
 // the signed-in user's own listings, in the same shape as a discovery category
-app.get('/api/listings/mine', authGate, verifyAuth, readLimiter, async (req, res) => {
+app.get('/api/listings/mine', authGate, verifyRead, readLimiter, async (req, res) => {
     try {
         const result = await pool.query(
             `SELECT r.ticker, r.current_price, r.description, r.category, r.raw_stars

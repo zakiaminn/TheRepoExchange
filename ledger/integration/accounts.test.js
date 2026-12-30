@@ -16,8 +16,8 @@ test('account routes refuse a request with no token or a bad one', async () => {
     const routes = [
         ['POST', '/api/buy'], ['POST', '/api/sell'], ['POST', '/api/calls'], ['POST', '/api/listings'],
         ['POST', '/api/demo/start'], ['POST', '/api/demo/end'],
-        ['GET', '/api/balance/x'], ['GET', '/api/portfolio/x'], ['GET', '/api/calls'],
-        ['GET', '/api/calls/quote/owner/repo'], ['GET', '/api/listings/mine'],
+        ['GET', '/api/balance/x'], ['GET', '/api/portfolio/x'], ['GET', '/api/account'], ['GET', '/api/calls'],
+        ['GET', '/api/calls/quote/owner/repo'], ['GET', '/api/limits/owner/repo'], ['GET', '/api/listings/mine'],
     ];
     for (const [method, route] of routes) {
         const body = method === 'POST' ? {} : undefined;

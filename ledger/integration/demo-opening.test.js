@@ -88,7 +88,7 @@ test('a demo account can add a few repos and a full one more', async () => {
 
 test('one address can only add ten repos a day from demo accounts', async () => {
     const add = (user) => ledger.request('POST', '/api/listings', {
-        token: user.id, body: { ticker: 'owner/listed' }, headers: { 'cf-connecting-ip': '203.0.113.7' },
+        token: user.token, body: { ticker: 'owner/listed' }, headers: { 'cf-connecting-ip': '203.0.113.7' },
     });
     await ledger.addRepo('owner/listed');
     for (let i = 0; i < 10; i++) assert.strictEqual((await add(await ledger.signUp({ demo: true }))).status, 200);

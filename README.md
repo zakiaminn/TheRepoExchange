@@ -158,7 +158,7 @@ Prices change once an hour, so the listings page asks for them every five minute
 
 #### Accounts and demo accounts
 
-Supabase handles sign-in. The ledger verifies its token and uses the user id inside it. Row level security is on for every table as a second layer.
+Supabase handles sign-in. When someone reads their own data, the ledger checks the token's signature and expiry itself and uses the user id inside it, so a read can keep working until the token expires after they sign out on another device. For anything that writes or deletes, it asks Supabase whether the session is still there. Row level security is on for every table as a second layer.
 
 A demo account is a Supabase anonymous user with its own $100,000, and its orders go through the same checks as any other. It opens with shares in up to four listings, so there's something to look at. Signing out deletes it, after a warning, and an hourly job deletes the ones more than seven days old. Opening one goes through the same bot check as signing in, and Supabase limits how many one address can open in an hour.
 
