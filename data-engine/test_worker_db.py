@@ -1,7 +1,7 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
-connection drops partway, and when a listing's name passes to another repo. the worker connects
-through a small proxy that can cut it off at a chosen moment. github is stubbed. plain python,
-exits non-zero on failure. local_postgres.py sets up the database.
+connection drops partway, when a listing's name passes to another repo, and when a batch fails. the
+worker connects through a small proxy that can cut it off at a chosen moment. github is stubbed.
+plain python, exits non-zero on failure. local_postgres.py sets up the database.
 """
 
 import os
@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from psycopg2.extensions import make_dsn
 
+from github_stub import Response, batch_answer, pulls_answer
 from local_postgres import local_server, test_database
 
 # set before the import, so the worker can't pick up a database or a token from .env
@@ -74,50 +75,64 @@ class Proxy:
                     (server if sock is client else client).sendall(data)
 
 
-class Response:
-    def __init__(self, status_code, body):
-        self.status_code = status_code
-        self.body = body
-        self.headers = {}
-
-    def json(self):
-        return self.body
-
-
-def repo(name, node_id, stars=0, days_old=None):
+def repo(name, node_id, stars=0, days_old=None, **more):
     """github's answer for a repo. without a creation date nothing says it was growing before it
     was listed, so it's priced at $4.50 with no stars, and 1,000 add $0.90."""
     created = days_old and (datetime.now(timezone.utc) - timedelta(days=days_old)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"full_name": name, "node_id": node_id, "stargazers_count": stars, "created_at": created}
+    return {"full_name": name, "node_id": node_id, "stargazers_count": stars, "created_at": created, **more}
 
 
 class GitHub:
-    """stands in for worker.github_get. `found` is what the first category's search returns, and
-    `during` has functions to call while a repo is being read."""
+    """stands in for github. `found` is what the first category's search returns, and `during` has
+    functions to call while a repo is being read. `read` has the repos that were read one at a time,
+    or by a batch that gave their numbers. a batch with a repo in `broken` fails, and the
+    single-repo endpoint gives `refused` for the ones in it."""
 
-    def __init__(self, *repos, found=(), during=None):
+    def __init__(self, *repos, found=(), during=None, broken=(), refused=None):
         self.repos = {r["full_name"]: r for r in repos}
         self.found = list(found)
         self.during = during or {}
+        self.broken = broken
+        self.refused = refused or {}
         self.read = []
+        self.batches = []
 
-    def __call__(self, url, params=None):
+    def get(self, url, params=None):
         if url == worker.GITHUB_SEARCH_URL:
             first = next(iter(worker.CATEGORIES.values()))
             return Response(200, {"items": self.found if params["q"] == first else []})
         name = url.removeprefix("https://api.github.com/repos/")
         if name.endswith("/pulls"):
-            return Response(200, [])
+            return pulls_answer(self.repos[name.removesuffix("/pulls")])
         self.read.append(name)
         if name in self.during:
             self.during[name]()
+        if name in self.refused:
+            return self.refused[name]
         return Response(200, self.repos[name]) if name in self.repos else Response(404, None)
+
+    def batch(self, method, url, json, **options):
+        names = [f"{json['variables'][f'owner{i}']}/{json['variables'][f'name{i}']}"
+                 for i in range(len(json["variables"]) // 2)]
+        self.batches.append(names)
+        for name in names:
+            if name in self.during:
+                self.during[name]()
+        if set(names) & set(self.broken):
+            return Response(502)
+        answer = batch_answer(json["variables"], self.answer)
+        self.read += [name for i, name in enumerate(names) if answer.body["data"][f"r{i}"]]
+        return answer
+
+    def answer(self, name):
+        """a repo that's private or blocked looks the same to a batch as one that's gone."""
+        return None if name in self.refused else self.repos.get(name)
 
 
 def run_pass(github):
     """one full pass. returns the error that ended it, or None, and how long it waited in all."""
     waits = []
-    worker.github_get = github
+    worker.github_get, worker.github_request = github.get, github.batch
     worker.time.sleep = waits.append
     try:
         worker.run_ingestion_pipeline()
@@ -282,7 +297,90 @@ def test_names():
           ["R_small", True, "user", ["4.50 at 0", "5.40 at 1000", "6.30 at 2000"]])
 
 
+def test_batches():
+    """every kind of repo in one pass, with batches and without."""
+    numbers = {"forks_count": 80, "subscribers_count": 33, "open_issues_count": 60, "prs": 21, "days_old": 900,
+               "pushed_at": "2026-12-01T00:00:00Z", "stars": 9000}
+    block = {"message": "Repository access blocked", "block": {"reason": "dmca"}}
+    repos = [
+        repo("o/plain", "R_plain", **numbers),
+        repo("o/new-name", "R_renamed", **numbers),
+        repo("o/someone-else", "R_else", **numbers),
+        repo("o/no-issues", "R_no-issues", **numbers, has_issues=False),
+        repo("o/no-pulls", "R_no-pulls", **numbers, has_pull_requests=False),
+        repo("o/empty", "R_empty", days_old=2, pushed_at=None),
+        repo("o/own-private", "R_own-private", **numbers, private=True),
+        repo("o/unreadable", "R_unreadable", **numbers),
+    ]
+    refused = {"o/dmca": Response(451, block), "o/blocked": Response(403, block),
+               "o/unreadable": Response(403, {"message": "Forbidden"})}
+
+    def one_pass(token):
+        list_repos(*((f"o/{name}", f"R_{name}") for name in (
+            "plain", "renamed", "replaced", "no-issues", "no-pulls", "empty", "deleted", "own-private", "dmca",
+            "blocked", "unreadable")))
+        github = GitHub(*repos, refused=refused)
+        github.repos["o/renamed"], github.repos["o/replaced"] = github.repos["o/new-name"], github.repos["o/someone-else"]
+        worker.GITHUB_TOKEN = token
+        error, _ = run_pass(github)
+        worker.GITHUB_TOKEN = "stubbed"
+        rows = {ticker: rest for ticker, *rest in query(
+            """SELECT r.ticker, is_active, github_name, github_node_id, current_price, raw_stars, raw_forks,
+                      raw_watchers, raw_open_issues, raw_open_prs, stars_day_ago, stars_week_ago, pushed_at,
+                      repo_created_at, category, source, pricing_version,
+                      ARRAY(SELECT h.price || ' at ' || h.stars FROM price_history h WHERE h.ticker = r.ticker)
+               FROM repositories r"""
+        )}
+        return error, rows, github
+
+    error, rows, github = one_pass("stubbed")
+    alone_error, alone_rows, alone = one_pass(None)
+    check("a pass comes to the same with batches and without", (error, rows), (alone_error, alone_rows))
+    check("and only one of them uses batches", (len(github.batches), len(alone.batches)), (1, 0))
+    check("the numbers are the ones on github", rows["o/plain"][4:9], [9000, 80, 33, 39, 21])
+    check("with issues off, the ones left open still count", rows["o/no-issues"][7:9], [39, 21])
+    check("with pull requests off, they count as issues", rows["o/no-pulls"][7:9], [60, 0])
+    check("deleted, private, blocked and replaced repos come off the board, and nothing else does",
+          {ticker for ticker, row in rows.items() if not row[0]},
+          {"o/deleted", "o/own-private", "o/dmca", "o/blocked", "o/replaced"})
+    check("one that github refuses for another reason keeps its price", (rows["o/unreadable"][0], str(rows["o/unreadable"][3])),
+          (True, "1.00"))
+
+
+def test_failed_batch():
+    worker.BATCH_SIZE = 2
+    github = four_repos(broken=["o/c"])
+    error, _ = run_pass(github)
+    check("when a batch fails, everything is still priced once", (error, prices()), (None, ONCE))
+    check("the ones after it one at a time", (github.batches, github.read), ([["o/a", "o/b"], ["o/c", "o/d"]], NAMES))
+
+    github = four_repos(broken=["o/a"])
+    run_pass(github)
+    check("without trying another batch", (github.batches, prices()), ([["o/a", "o/b"]], ONCE))
+
+    down = Response(500)
+    error, _ = run_pass(four_repos(broken=["o/c"], refused={"o/c": down, "o/d": down}))
+    check("and if that fails too, what was read is kept", (error, prices()),
+          (None, {**ONCE, "o/c": ("1.00", []), "o/d": ("1.00", [])}))
+    check("and the rest stay on the board", query("SELECT count(*) FROM repositories WHERE is_active"), [(4,)])
+
+    started = datetime.now(timezone.utc)
+    second = []
+    run_pass(four_repos(during={"o/c": lambda: second.append(datetime.now(timezone.utc))}))
+    times = dict(query("SELECT ticker, priced_at FROM repositories"))
+    check("a batch is priced as of when it was read",
+          started < times["o/a"] == times["o/b"] < second[0] < times["o/c"] == times["o/d"], True)
+
+    github = four_repos(during={"o/c": lambda: proxy.cut_at(b"UPDATE", down=True)})
+    error, _ = run_pass(github)
+    proxy.down = False
+    check("a run cut off in the second batch keeps the first", (type(error).__name__, prices()),
+          ("DatabaseUnavailable", {**ONCE, "o/c": ("1.00", []), "o/d": ("1.00", [])}))
+    worker.BATCH_SIZE = 25
+
+
 def test_database_down():
+    worker.GITHUB_TOKEN = None
     github = four_repos(during={"o/b": lambda: proxy.cut_at(b"UPDATE", down=True)})
     error, waited = run_pass(github)
     proxy.down = False
@@ -305,10 +403,17 @@ with test_database(server) as (connection, query):
     # without ssl, so the proxy can read what the worker sends
     worker.DATABASE_URL = make_dsn(**{**connection, "hostaddr": "127.0.0.1", "port": proxy.port,
                                       "sslmode": "disable", "gssencmode": "disable"})
-    test_known_listings()
-    test_new_listings()
-    test_growth()
-    test_names()
+    for token in ("stubbed", None):
+        worker.GITHUB_TOKEN = token
+        print(f"\n{'one at a time' if token is None else 'in batches'}:")
+        test_known_listings()
+        test_new_listings()
+        test_growth()
+        test_names()
+    worker.GITHUB_TOKEN = "stubbed"
+    print("\nboth:")
+    test_batches()
+    test_failed_batch()
     test_database_down()
 
 if failures:

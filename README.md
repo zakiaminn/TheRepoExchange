@@ -148,7 +148,9 @@ Now each listing keeps GitHub's id for the repo it started with, which a rename 
 
 #### Failures partway through a pass
 
-A pricing pass makes a few hundred GitHub requests and takes six or seven minutes. Rate-limited requests, server errors and dropped connections are tried again after a growing delay, or after the wait GitHub asks for when it gives one. Each listing commits on its own, so a run that gets cut off keeps what it already priced.
+A pricing pass used to make a few hundred GitHub requests, one after another, and take six or seven minutes. Now it reads 25 repos per request. Rate-limited requests, server errors and dropped connections are tried again after a growing delay, or after the wait GitHub asks for when it gives one. If a batch still fails, the rest of that pass reads one repo at a time, the way it used to. Each listing commits on its own, so a run that gets cut off keeps what it already priced.
+
+A batch can't tell a deleted repo from a blocked one, and it can come back with an error for one repo and numbers for the others. So a listing only comes down once a request for that repo alone confirms it's deleted, private, blocked or replaced.
 
 The database connection can drop too. On 16 December one dropped connection ended the run, and every listing after that point kept its old price until the next hour. Now the worker reconnects and repeats the listing it was on. A drop can hide a commit that went through, so the repeat looks for the price point first, and a listing never gets two from one pass. [The test](data-engine/test_worker_db.py) cuts a real connection at each of those moments.
 
