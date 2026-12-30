@@ -280,6 +280,8 @@ export const ERROR = {
   emailSend: "The email couldn't be sent. Try again in a few minutes.",
   password: "Password must be at least six characters.",
   unexpected: "Request failed.",
+  authCode: "The sign-in code didn't load. Check your connection and try again.",
+  signOut: "The sign-out code didn't load, so you're still signed in. Check your connection and try again.",
   captcha: "The bot check didn't pass. Wait a moment and try again, or refresh the page.",
 } as const;
 
@@ -295,6 +297,7 @@ export const ORDER = {
   rejected: (reason: string) => `Rejected. ${reason}`,
   insufficient: "Insufficient purchasing power.",
   noPosition: "No position to close.",
+  notLoaded: "The order ticket didn't load. Check your connection and try again.",
   repriced: (price: string) => `The price changed to ${price} after this page last loaded it.`,
   // the buying limit, and which half of it an order goes over
   limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars, and ones people added in the last ${JUST_ADDED_DAYS} days, share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,

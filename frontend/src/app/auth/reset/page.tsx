@@ -3,10 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { SectionRule, Field, Pending, Notice } from "@/components/ui";
 import { AUTH, ERROR, KEEP } from "@/lib/copy";
+import { getAuth, getSession } from "@/lib/session";
 
 // the "set a new password" step. you land here from the reset email link: supabase ->
 // /auth/callback (verifies the link, sets a recovery session) -> here. so by the time
@@ -25,14 +25,16 @@ export default function ResetPage() {
   const [message, setMessage] = useState<{ text: string; type: "success" | "error" } | null>(null);
 
   const router = useRouter();
-  const supabase = createClient();
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setKeep(new URLSearchParams(window.location.search).has("keep"));
-      setReady(!!data.session);
-    });
-  }, [supabase.auth]);
+    getSession().then(
+      (session) => {
+        setKeep(new URLSearchParams(window.location.search).has("keep"));
+        setReady(!!session);
+      },
+      () => setMessage({ text: ERROR.authCode, type: "error" })
+    );
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,7 +45,7 @@ export default function ResetPage() {
     setLoading(true);
     setMessage(null);
     try {
-      const { error } = await supabase.auth.updateUser({ password });
+      const { error } = await (await getAuth()).updateUser({ password });
       if (error) throw error;
       setMessage({ text: keep ? KEEP.saved : AUTH.passwordUpdated, type: "success" });
       // the recovery session works as a normal session, so this sends them in

@@ -3,7 +3,6 @@
 import { useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
 import { GoogleButton, type GoogleCredential } from "@/components/GoogleButton";
@@ -12,7 +11,7 @@ import { SectionRule, Field, Notice } from "@/components/ui";
 import { getListings } from "@/lib/listings";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
-import { useSessionUser } from "@/lib/session";
+import { getAuth, useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
 import { AUTH, DEMO, ERROR, KEEP, NOTICE, HERO, STATE } from "@/lib/copy";
@@ -77,7 +76,6 @@ export default function LoginView({
     captcha.current = null;
     setCaptchaRound((n) => n + 1);
   };
-  const supabase = createClient();
 
   // a few live listings for the left column, from the public discovery feed (no auth). they're
   // only loaded while the column shows, from tailwind's lg up
@@ -120,6 +118,7 @@ export default function LoginView({
   // maps supabase's raw error messages to the plain notices in copy.ts
   const readable = (raw: string): string => {
     const m = raw.toLowerCase();
+    if (m.includes("sign-in code didn't load")) return ERROR.authCode;
     if (m.includes("captcha")) return ERROR.captcha;
     if (m.includes("invalid login credentials") || m.includes("invalid password")) return ERROR.credentials;
     if (m.includes("email not confirmed")) return ERROR.unconfirmed;
@@ -139,11 +138,12 @@ export default function LoginView({
     setMessage(null);
 
     try {
+      const auth = await getAuth();
       const token = await captchaToken();
       if (isSignUp) {
         // first/last go into user_metadata; the masthead and the account
         // record both read them back from there
-        const { data, error } = await supabase.auth.signUp({
+        const { data, error } = await auth.signUp({
           email,
           password,
           options: { data: { first_name: firstName, last_name: lastName }, captchaToken: token },
@@ -159,7 +159,7 @@ export default function LoginView({
         nextCaptcha();
         setLoading(false);
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
+        const { error } = await auth.signInWithPassword({
           email,
           password,
           options: { captchaToken: token },
@@ -184,7 +184,7 @@ export default function LoginView({
     setLoading(true);
     setMessage(null);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      const { error } = await (await getAuth()).resetPasswordForEmail(email, {
         redirectTo: `${window.location.origin}/auth/callback?next=/auth/reset`,
         captchaToken: await captchaToken(),
       });
@@ -206,29 +206,33 @@ export default function LoginView({
   const handleGoogleToken = async ({ token, nonce }: GoogleCredential) => {
     setOauthLoading(true);
     setMessage(null);
-    const { error } = await supabase.auth.signInWithIdToken({ provider: "google", token, nonce });
-    if (error) {
-      console.error("[google sign-in]", error.status, error.message);
-      setMessage({ text: readable(error.message), type: "error" });
+    try {
+      const { error } = await (await getAuth()).signInWithIdToken({ provider: "google", token, nonce });
+      if (error) throw error;
+      router.push(next);
+      router.refresh();
+    } catch (error) {
+      const e = error as { status?: number; message?: string };
+      console.error("[google sign-in]", e?.status, e?.message);
+      setMessage({ text: readable(e?.message ?? ""), type: "error" });
       setOauthLoading(false);
-      return;
     }
-    router.push(next);
-    router.refresh();
   };
 
   // the redirect through supabase, for when google's button can't load
   const handleGoogle = async () => {
     setOauthLoading(true);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: { redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` },
-    });
-    if (error) {
-      setMessage({ text: readable(error.message), type: "error" });
+    try {
+      const { error } = await (await getAuth()).signInWithOAuth({
+        provider: "google",
+        options: { redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` },
+      });
+      if (error) throw error;
+      // the browser is already navigating away to google
+    } catch (error) {
+      setMessage({ text: readable(error instanceof Error ? error.message : ""), type: "error" });
       setOauthLoading(false);
     }
-    // on success the browser is already navigating away to google
   };
 
   // keeps the address bar in step with the form, so refresh and shared links land on

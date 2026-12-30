@@ -1,21 +1,32 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
-import { LandingPage } from "@/components/LandingPage";
 import { Toast, ToastMessage } from "@/components/Toast";
-import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
+import { OrderTicket } from "@/components/OrderTicket";
 import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { firstListings, getListings, type ListingsCopy } from "@/lib/listings";
-import { readLedger, useAccountUser } from "@/lib/session";
+import { getSession, readLedger, useAccountUser } from "@/lib/session";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
+
+// in a file of its own, so the listings don't bring it along. the server still sends its html, which
+// stays up as it came if the file can't be loaded: it can be read and its links work
+const LandingPage = dynamic(() =>
+  import("@/components/LandingPage").then(
+    (file) => file.LandingPage,
+    (error) => {
+      if (!document.querySelector("[data-landing]")) throw error;
+      return new Promise<never>(() => {});
+    }
+  )
+);
 
 type Repository = {
   ticker: string;
@@ -100,7 +111,6 @@ export function Board({
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [feedDown, setFeedDown] = useState(false);
 
-  const supabase = createClient();
   const router = useRouter();
   const demo = useDemo("/listings");
 
@@ -219,7 +229,7 @@ export function Board({
     let keepOpen = false;
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await getSession();
       if (!session) throw new Error("no session");
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/buy`, {
         method: "POST",
@@ -542,7 +552,8 @@ export function Board({
         )}
       </main>
 
-      <ConfirmTradeModal
+      <OrderTicket
+        load={userId !== null}
         trade={pending && { action: "BUY", ...pending }}
         onQuantityChange={(q) => setPending((p) => p && { ...p, quantity: q })}
         balance={balance}

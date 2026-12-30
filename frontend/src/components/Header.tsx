@@ -2,14 +2,15 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
 import { Wordmark } from "@/components/Logo";
 import { DemoSignOut } from "@/components/DemoSignOut";
+import { Toast, type ToastMessage } from "@/components/Toast";
 import { getListings } from "@/lib/listings";
-import { useSessionUser } from "@/lib/session";
+import { getAuth, useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
-import { NAV, STATE, AUTH, DEMO } from "@/lib/copy";
+import { NAV, STATE, AUTH, DEMO, ERROR } from "@/lib/copy";
 
 type TickerSuggestion = { ticker: string; category: string };
 
@@ -35,6 +36,7 @@ export function Header() {
   const [leaving, setLeaving] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [message, setMessage] = useState<ToastMessage>(null);
 
   const [query, setQuery] = useState("");
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -43,7 +45,6 @@ export function Header() {
   const [active, setActive] = useState(-1);
   const [tickers, setTickers] = useState<TickerSuggestion[] | null>(null); // null until they're loaded
 
-  const supabase = createClient();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -124,8 +125,12 @@ export function Header() {
 
   const signOut = async () => {
     if (demo) return setLeaving(true);
-    await supabase.auth.signOut();
-    window.location.href = "/login";
+    try {
+      await (await getAuth()).signOut();
+      window.location.href = "/login";
+    } catch {
+      setMessage({ text: ERROR.signOut, type: "error" });
+    }
   };
 
   // visitors get a bar on the pages they can read without an account. the landing page has
@@ -347,6 +352,8 @@ export function Header() {
       )}
 
       {leaving && <DemoSignOut onClose={() => setLeaving(false)} />}
+      {/* in the body, since the header's blur makes fixed elements inside it follow the header */}
+      {message && createPortal(<Toast message={message} />, document.body)}
     </header>
   );
 }

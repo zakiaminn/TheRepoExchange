@@ -1,11 +1,9 @@
 "use client";
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { isAuthError } from "@supabase/supabase-js";
-import { createClient } from "@/utils/supabase/client";
 import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
 import { DEMO, ERROR } from "@/lib/copy";
-import { useSessionUser } from "@/lib/session";
+import { authErrorCode, getAuth, useSessionUser, warmAuth } from "@/lib/session";
 
 const DemoOffer = createContext(false);
 
@@ -52,7 +50,7 @@ export function KeptPageDemoProvider({ children }: { children: ReactNode }) {
 const CHECK_MS = 30 * 1000;
 
 function readable(error: unknown): string {
-  switch (isAuthError(error) ? error.code : undefined) {
+  switch (authErrorCode(error)) {
     case "anonymous_provider_disabled":
     case "signup_disabled":
       return DEMO.off;
@@ -88,7 +86,6 @@ export function useDemo(next: string) {
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const answer = useRef<((token: string | null) => void) | null>(null);
-  const supabase = createClient();
 
   // shows the bot check and waits for its token. without one the request still goes, and
   // supabase decides whether it was needed
@@ -108,9 +105,10 @@ export function useDemo(next: string) {
     setError(null);
     try {
       // another tab can have signed in since this page loaded
-      const { data: { session } } = await supabase.auth.getSession();
+      const auth = await getAuth();
+      const { data: { session } } = await auth.getSession();
       if (!session) {
-        const { data, error } = await supabase.auth.signInAnonymously({
+        const { data, error } = await auth.signInAnonymously({
           options: { captchaToken: await botCheck() },
         });
         if (error) throw error;
@@ -133,7 +131,14 @@ type Demo = ReturnType<typeof useDemo>;
 export function DemoButton({ demo, className = "" }: { demo: Demo; className?: string }) {
   if (!demo.offered) return null;
   return (
-    <button type="button" onClick={demo.open} disabled={demo.busy} className={`ctl ${className}`}>
+    <button
+      type="button"
+      onPointerEnter={warmAuth}
+      onFocus={warmAuth}
+      onClick={demo.open}
+      disabled={demo.busy}
+      className={`ctl ${className}`}
+    >
       {demo.busy ? DEMO.opening : DEMO.open}
     </button>
   );

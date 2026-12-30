@@ -2,12 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { createClient } from "@/utils/supabase/client";
 import { SectionRule, Panel, Field, Notice, Empty, Skeleton } from "@/components/ui";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { usd, count, countCompact, signedUsd, toneClass, tickerParts } from "@/lib/format";
 import { SECTIONS, LABELS, ERROR, CALLS } from "@/lib/copy";
-import { readLedger, useAccountUser, useSignInRedirect } from "@/lib/session";
+import { getSession, readLedger, useAccountUser, useSignInRedirect } from "@/lib/session";
 import { minTarget, localDate, deadlineMs as endOfDay } from "@/lib/calls";
 
 type CallStatus = "open" | "won" | "lost" | "void";
@@ -96,8 +95,6 @@ function Calls({ userId }: { userId: string | undefined }) {
 
   const [nowMs, setNowMs] = useState(0);
 
-  const supabase = createClient();
-
   // page clock for the countdowns, set in an effect so Date.now() stays out of render
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -179,7 +176,7 @@ function Calls({ userId }: { userId: string | undefined }) {
     if (!canSubmit) return;
     setSubmitting(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await getSession();
       if (!session) { window.location.href = "/login?next=%2Fcalls"; return; }
       const res = await fetch(`${API}/api/calls`, {
         method: "POST",

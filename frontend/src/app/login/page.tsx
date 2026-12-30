@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import LoginView, { type Mode } from "./LoginView";
+import { AuthPreload } from "@/components/AuthPreload";
 import { DemoProvider } from "@/components/Demo";
 import { demoOffered } from "@/lib/snapshot";
 import { AUTH } from "@/lib/copy";
@@ -36,6 +37,7 @@ export default async function LoginPage({
   const initial: Mode = mode === "signup" || mode === "forgot" ? mode : "signin";
   return (
     <DemoProvider offered={offered}>
+      <AuthPreload />
       <LoginView initialMode={initial} error={error ?? null} next={safeNext(next)} />
     </DemoProvider>
   );

@@ -1,16 +1,16 @@
 "use client";
 
 import { useState } from "react";
-import { isAuthError, type User } from "@supabase/supabase-js";
-import { createClient } from "@/utils/supabase/client";
+import type { User } from "@supabase/supabase-js";
 import { Field, Notice, Panel } from "@/components/ui";
 import { AUTH, ERROR, KEEP } from "@/lib/copy";
 import { isDemo } from "@/lib/demo";
+import { authErrorCode, getAuth } from "@/lib/session";
 
 const SET_PASSWORD = "/auth/reset?keep=1";
 
 function readable(error: unknown): string {
-  switch (isAuthError(error) ? error.code : undefined) {
+  switch (authErrorCode(error)) {
     case "email_exists":
       return ERROR.registered;
     case "over_email_send_rate_limit":
@@ -32,7 +32,6 @@ export function KeepAccount({ user, linkFailed }: { user: User; linkFailed: bool
   const [sentTo, setSentTo] = useState(linkFailed ? null : user.new_email ?? null);
   const [error, setError] = useState<string | null>(linkFailed ? KEEP.linkFailed : null);
   const [sending, setSending] = useState(false);
-  const supabase = createClient();
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -40,7 +39,7 @@ export function KeepAccount({ user, linkFailed }: { user: User; linkFailed: bool
     setError(null);
     setSentTo(null);
     try {
-      const { data, error } = await supabase.auth.updateUser(
+      const { data, error } = await (await getAuth()).updateUser(
         { email },
         { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(SET_PASSWORD)}` }
       );
