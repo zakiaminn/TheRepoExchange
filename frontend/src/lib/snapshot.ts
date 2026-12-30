@@ -1,18 +1,22 @@
 import { cookies } from "next/headers";
 import type { DiscoveryResponse } from "@/lib/api";
+import { FRESH_MS, type ListingsCopy } from "@/lib/listings";
 
-// the listings as of the last minute, fetched on the server so the first html already has
-// prices in it. next's data cache keeps the last good response and refreshes it in the
-// background, so a slow or cold ledger only costs the timeout when there's nothing cached
-export async function discoverySnapshot(): Promise<DiscoveryResponse | null> {
+// the listings, fetched on the server so the first html already has prices in it. next's data
+// cache keeps the last good response and refreshes it in the background, so a slow or cold ledger
+// only costs the timeout when there's nothing cached. after a quiet hour, or with the ledger
+// down, that response is old. the date header kept with it says how old
+export async function discoverySnapshot(): Promise<ListingsCopy | null> {
   try {
     const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`, {
-      next: { revalidate: 60 },
+      next: { revalidate: FRESH_MS / 1000 },
       signal: AbortSignal.timeout(3000),
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as DiscoveryResponse;
-    return Object.keys(data).length > 0 ? data : null;
+    const listings = (await res.json()) as DiscoveryResponse;
+    if (Object.keys(listings).length === 0) return null;
+    const sentAt = Date.parse(res.headers.get("date") ?? "") || 0;
+    return { listings, sentAt, age: Math.max(0, Date.now() - sentAt) };
   } catch {
     return null;
   }

@@ -11,7 +11,7 @@ import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
-import type { DiscoveryResponse } from "@/lib/api";
+import { firstListings, getListings, type ListingsCopy } from "@/lib/listings";
 import { readLedger, useAccountUser } from "@/lib/session";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
@@ -53,7 +53,7 @@ function newestPricing(repos: Repository[]): Date | null {
 // the listings: the market overview, one board per category, then your positions. anyone can
 // read it, and trading needs an account. on the home page (`landing`) visitors get the landing
 // page instead. each row has one buy button, and quantity gets set in the order ticket.
-// `initial` is the server's snapshot of the listings, so the first paint has prices, and
+// `initial` is the server's copy of the listings, so the first paint has prices, and
 // `maybeSignedIn` says whether the request had a session cookie. without one there's no
 // session to wait for, so a visitor gets the page straight away
 export function Board({
@@ -62,12 +62,11 @@ export function Board({
   maybeSignedIn = true,
 }: {
   landing?: boolean;
-  initial?: DiscoveryResponse | null;
+  initial?: ListingsCopy | null;
   maybeSignedIn?: boolean;
 }) {
-  const [discovery, setDiscovery] = useState<Record<string, Repository[]>>(
-    () => (initial ?? {}) as Record<string, Repository[]>
-  );
+  const [first] = useState(() => (firstListings(initial) ?? {}) as Record<string, Repository[]>);
+  const [discovery, setDiscovery] = useState(first);
   const [message, setMessage] = useState<ToastMessage>(null);
   const [pending, setPending] = useState<PendingTrade>(null);
   const [processing, setProcessing] = useState(false);
@@ -91,17 +90,13 @@ export function Board({
   // the tick: last seen mark per listing, so a poll can tell which figures
   // actually moved and flash only those
   const lastMarks = useRef<Record<string, number>>(
-    Object.fromEntries(
-      Object.values(initial ?? {}).flat().map((r) => [r.ticker, Number(r.current_price)])
-    )
+    Object.fromEntries(Object.values(first).flat().map((r) => [r.ticker, Number(r.current_price)]))
   );
   const [flash, setFlash] = useState<Record<string, "pos" | "neg">>({});
 
   // when the prices on screen were calculated, when the page last asked for new ones, and
   // whether that failed
-  const [pricedAt, setPricedAt] = useState<Date | null>(() =>
-    newestPricing(Object.values(initial ?? {}).flat() as Repository[])
-  );
+  const [pricedAt, setPricedAt] = useState<Date | null>(() => newestPricing(Object.values(first).flat()));
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [feedDown, setFeedDown] = useState(false);
 
@@ -146,12 +141,11 @@ export function Board({
     }
   };
 
-  // the main listings. returns them too, or null if the ledger can't be reached
-  const fetchDiscovery = async (): Promise<Repository[] | null> => {
+  // the main listings, no older than `maxAge` ms. returns them too, or null if the ledger can't
+  // be reached
+  const fetchDiscovery = async (maxAge: number): Promise<Repository[] | null> => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-      if (!res.ok) throw new Error(String(res.status));
-      const data: Record<string, Repository[]> = await res.json();
+      const data = (await getListings(maxAge)) as Record<string, Repository[]>;
       const repos = Object.values(data).flat();
       setDiscovery(data);
       setPricedAt(newestPricing(repos));
@@ -181,13 +175,13 @@ export function Board({
   };
 
   // every price on the page: the main listings and your own
-  const refreshPrices = async (): Promise<Repository[] | null> => {
-    const [listed, own] = await Promise.all([fetchDiscovery(), userId ? fetchMine() : []]);
+  const refreshPrices = async (maxAge = 0): Promise<Repository[] | null> => {
+    const [listed, own] = await Promise.all([fetchDiscovery(maxAge), userId ? fetchMine() : []]);
     return listed && [...listed, ...own];
   };
 
   // on the home page a visitor sees the landing page, which loads its own prices
-  usePriceRefresh(async () => (await refreshPrices()) !== null, {
+  usePriceRefresh(async (maxAge) => (await refreshPrices(maxAge)) !== null, {
     on: userId !== null || !landing,
     key: userId ?? "",
   });
