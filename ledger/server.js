@@ -1237,9 +1237,10 @@ app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     }
 });
 
-// whether someone can open a demo account: supabase has to allow anonymous sign-ins. cached for
-// as long as the board is, and "no" whenever supabase can't be asked
-const demoStatus = { available: false, at: 0, inflight: null };
+// whether someone can open a demo account: supabase has to allow anonymous sign-ins. its answer is
+// kept for a minute. when it can't be asked that's a "no", and it's asked again after 5 seconds
+const DEMO_TTL_MS = 60 * 1000;
+const demoStatus = { available: false, until: 0, inflight: null };
 
 async function loadDemoStatus() {
     try {
@@ -1248,15 +1249,16 @@ async function loadDemoStatus() {
         });
         if (!res.ok) throw new Error(`status ${res.status}`);
         demoStatus.available = demo.isOffered(await res.json());
+        demoStatus.until = Date.now() + DEMO_TTL_MS;
     } catch (error) {
         console.error(`[Ledger Error] Couldn't read Supabase's sign-in settings: ${error.message}`);
         demoStatus.available = false;
+        demoStatus.until = Date.now() + CACHE_TTL_MS;
     }
-    demoStatus.at = Date.now();
 }
 
 app.get('/api/demo', publicLimiter, async (req, res) => {
-    if (Date.now() - demoStatus.at >= CACHE_TTL_MS) {
+    if (Date.now() >= demoStatus.until) {
         demoStatus.inflight ||= loadDemoStatus().finally(() => { demoStatus.inflight = null; });
         await demoStatus.inflight;
     }

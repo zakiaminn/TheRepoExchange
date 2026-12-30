@@ -1,7 +1,6 @@
 // opening a demo account: when it's offered, what it opens with, and what it can't do
 
 const assert = require('assert');
-const { setTimeout: sleep } = require('timers/promises');
 const { test, useLedger } = require('./harness');
 const { MAX_LISTINGS } = require('../demo');
 
@@ -96,10 +95,33 @@ test('one address can only add ten repos a day from demo accounts', async () => 
     assert.strictEqual((await add(await ledger.signUp())).status, 200);
 });
 
+const offered = async () => (await ledger.request('GET', '/api/demo')).body.available;
+
 test('demo accounts are offered only while supabase allows anonymous sign-ins', async () => {
-    const offered = async () => (await ledger.request('GET', '/api/demo')).body;
-    assert.deepStrictEqual(await offered(), { available: true });
+    await ledger.passTime(60_000);
+    ledger.auth.settingsAsked = 0;
+    assert.deepStrictEqual(await Promise.all([offered(), offered(), offered()]), [true, true, true]);
     ledger.settings.external.anonymous_users = false;
-    await sleep(5100); // the ledger keeps the answer for five seconds
-    assert.deepStrictEqual(await offered(), { available: false });
+    await ledger.passTime(55_000);
+    assert.strictEqual(await offered(), true);
+    assert.strictEqual(ledger.auth.settingsAsked, 1);
+
+    await ledger.passTime(5000);
+    assert.strictEqual(await offered(), false);
+    ledger.settings.external.anonymous_users = true;
+    await ledger.passTime(60_000);
+    assert.strictEqual(await offered(), true);
+    assert.strictEqual(ledger.auth.settingsAsked, 3);
+});
+
+test("when supabase can't be asked that's a no, and it's asked again five seconds later", async () => {
+    await ledger.passTime(60_000);
+    ledger.auth.settingsAsked = 0;
+    ledger.settings.down = true;
+    assert.strictEqual(await offered(), false);
+    ledger.settings.down = false;
+    assert.strictEqual(await offered(), false);
+    assert.strictEqual(ledger.auth.settingsAsked, 1);
+    await ledger.passTime(5000);
+    assert.strictEqual(await offered(), true);
 });
