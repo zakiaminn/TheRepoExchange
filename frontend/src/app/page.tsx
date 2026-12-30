@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AuthPreload } from "@/components/AuthPreload";
 import { Board } from "@/components/Board";
 import { DemoProvider } from "@/components/Demo";
 import { demoOffered, discoverySnapshot, hasSessionCookie } from "@/lib/snapshot";
@@ -16,6 +17,7 @@ export default async function Home() {
   const [initial, maybeSignedIn, offered] = await Promise.all([discoverySnapshot(), hasSessionCookie(), demoOffered()]);
   return (
     <DemoProvider offered={offered}>
+      {maybeSignedIn && <AuthPreload />}
       <Board landing initial={initial} maybeSignedIn={maybeSignedIn} />
     </DemoProvider>
   );

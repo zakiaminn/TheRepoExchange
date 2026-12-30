@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AuthPreload } from "@/components/AuthPreload";
 import { CALLS } from "@/lib/copy";
 
 // signed-in only, so it's kept out of search. the page is a client component and can't
@@ -9,5 +10,10 @@ export const metadata: Metadata = {
 };
 
 export default function CallsLayout({ children }: { children: React.ReactNode }) {
-  return children;
+  return (
+    <>
+      <AuthPreload />
+      {children}
+    </>
+  );
 }
