@@ -98,6 +98,24 @@ test('a signed-in user reading calls directly only sees their own', async () => 
     }
 });
 
+test('every policy looks up the signed-in user once per query, not once per row', async () => {
+    // "( SELECT auth.uid() AS uid)" is how postgres prints the subquery that runs once
+    const perRow = await rows(`SELECT policyname FROM pg_policies WHERE schemaname = 'public'
+        AND replace(concat(qual, with_check), '( SELECT auth.uid() AS uid)', '') LIKE '%auth.uid()%'`);
+    assert.deepStrictEqual(perRow, []);
+});
+
+test('every foreign key has an index that starts with its columns', async () => {
+    const missing = await rows(`
+        SELECT conrelid::regclass || ' ' || pg_get_constraintdef(c.oid) AS key FROM pg_constraint c
+        WHERE contype = 'f' AND connamespace = 'public'::regnamespace AND NOT EXISTS (
+            SELECT 1 FROM pg_index i
+            WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indpred IS NULL
+              AND (i.indkey::int2[])[0:cardinality(c.conkey) - 1] @> c.conkey
+        )`);
+    assert.deepStrictEqual(missing, []);
+});
+
 test('the integration tests refuse a database that is not local', async () => {
     const remote = [
         'postgres://postgres:pw@db.example.supabase.co:5432/postgres',
