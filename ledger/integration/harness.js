@@ -192,8 +192,9 @@ async function startServer(databaseUrl, authPort, githubPort) {
     throw new Error('The ledger did not start.');
 }
 
-// starts a database, the two stubs and the ledger, and returns the helpers the tests use
-async function startLedger() {
+// starts a database, the two stubs and the ledger, and returns the helpers the tests use. the
+// ledger reaches the database through startProxy() if `proxied` is true, and directly if not
+async function startLedger({ proxied = false } = {}) {
     const database = await createDatabase();
     const { db } = database;
     const settings = { external: { anonymous_users: true }, disable_signup: false };
@@ -219,8 +220,10 @@ async function startLedger() {
         auth = await startAuth(settings, db);
         githubApi = await startGitHub(github);
         const databaseUrl = new URL(database.url);
-        proxy = await startProxy(localServer(database.url));
-        databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
+        if (proxied) {
+            proxy = await startProxy(localServer(database.url));
+            databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
+        }
         server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port);
     } catch (error) {
         await stop();
@@ -410,10 +413,11 @@ async function startLedger() {
     };
 }
 
-// one ledger for all the tests in a file, with empty tables before each one
-function useLedger() {
+// one ledger for all the tests in a file, with empty tables before each one. `options` are for
+// startLedger()
+function useLedger(options) {
     const ledger = {};
-    before(async () => { Object.assign(ledger, await startLedger()); });
+    before(async () => { Object.assign(ledger, await startLedger(options)); });
     beforeEach(() => ledger.reset());
     after(() => ledger.stop?.());
     return ledger;

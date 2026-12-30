@@ -5,7 +5,7 @@ const assert = require('assert');
 const { test, beforeEach } = require('node:test');
 const { useLedger } = require('./harness');
 
-const ledger = useLedger();
+const ledger = useLedger({ proxied: true });
 
 // how often the ledger has asked the database for each since this was last called. the sparkline
 // query has two of these joins in it
