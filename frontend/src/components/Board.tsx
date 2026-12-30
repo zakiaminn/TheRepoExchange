@@ -12,6 +12,7 @@ import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import type { DiscoveryResponse } from "@/lib/api";
+import { readLedger, useAccountUser } from "@/lib/session";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
@@ -71,12 +72,22 @@ export function Board({
   const [message, setMessage] = useState<ToastMessage>(null);
   const [pending, setPending] = useState<PendingTrade>(null);
   const [processing, setProcessing] = useState(false);
-  const [mine, setMine] = useState<Repository[]>(account.mine);
 
-  const [userId, setUserId] = useState<string | null>(account.userId);
-  const [initializing, setInitializing] = useState(maybeSignedIn && account.userId === null);
+  const user = useAccountUser();
+  const userId = user?.id ?? null;
   const [balance, setBalance] = useState<number | null>(null);
-  const [portfolio, setPortfolio] = useState<Holding[]>(account.portfolio);
+  const [mine, setMine] = useState<Repository[]>(account.userId === userId ? account.mine : []);
+  const [portfolio, setPortfolio] = useState<Holding[]>(account.userId === userId ? account.portfolio : []);
+
+  // when someone else signs in, or nobody is any more, what's on the page goes with the last account
+  const [shownFor, setShownFor] = useState(userId);
+  if (shownFor !== userId) {
+    setShownFor(userId);
+    setBalance(null);
+    setMine([]);
+    setPortfolio([]);
+    setPending(null);
+  }
 
   // the tick: last seen mark per listing, so a poll can tell which figures
   // actually moved and flash only those
@@ -99,31 +110,11 @@ export function Board({
   const router = useRouter();
   const demo = useDemo("/listings");
 
-  useEffect(() => {
-    const check = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      const id = user?.id ?? null;
-      // someone else, or nobody: what was kept belongs to the last account
-      if (id !== account.userId) {
-        account = { userId: id, mine: [], portfolio: [] };
-        setMine([]);
-        setPortfolio([]);
-      }
-      setUserId(id);
-      setInitializing(false);
-    };
-    check();
-  }, [supabase.auth]);
-
   const fetchBalance = async () => {
     if (!userId) return;
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/balance/${userId}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (res.ok) setBalance(Number((await res.json()).balance));
+      const answer = await readLedger(`/api/balance/${userId}`);
+      if (answer?.ok) setBalance(Number(answer.body.balance));
     } catch {
       console.error(ERROR.ledger);
     }
@@ -132,13 +123,9 @@ export function Board({
   const fetchPortfolio = async () => {
     if (!userId) return;
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/portfolio/${userId}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (!res.ok) return;
-      account.portfolio = (await res.json()).portfolio || [];
+      const answer = await readLedger(`/api/portfolio/${userId}`);
+      if (!answer?.ok) return;
+      account.portfolio = answer.body.portfolio || [];
       setPortfolio(account.portfolio);
     } catch {
       console.error(ERROR.ledger);
@@ -148,13 +135,9 @@ export function Board({
   // the listings you added yourself, which only show on your board. returns them too
   const fetchMine = async (): Promise<Repository[]> => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return [];
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/listings/mine`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (!res.ok) return [];
-      const listings: Repository[] = (await res.json()).listings || [];
+      const answer = await readLedger("/api/listings/mine");
+      if (!answer?.ok) return [];
+      const listings: Repository[] = answer.body.listings || [];
       account.mine = listings;
       setMine(listings);
       return listings;
@@ -211,6 +194,7 @@ export function Board({
   });
 
   useEffect(() => {
+    if (account.userId !== userId) account = { userId, mine: [], portfolio: [] };
     if (!userId) return;
     const loadAccount = async () => {
       await Promise.all([fetchPortfolio(), fetchBalance()]);
@@ -274,7 +258,7 @@ export function Board({
     }
   };
 
-  if (initializing) {
+  if (maybeSignedIn && user === undefined) {
     return (
       <div className="flex-1">
         <main className="mx-auto w-full max-w-[76rem] px-5 py-10 sm:px-8 sm:py-12">
