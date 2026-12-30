@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, use } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, AreaSeries, Time } from "lightweight-charts";
 import Link from "next/link";
 import { createClient } from "@/utils/supabase/client";
+import { readLedger, useAccountUser } from "@/lib/session";
 import { usePrefersDark } from "@/lib/usePrefersDark";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
@@ -50,8 +51,8 @@ export default function ListingPage(props: PageProps) {
   const [listed, setListed] = useState<boolean | null>(null); // null while unknown
   const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("30D");
 
-  const [userId, setUserId] = useState<string | null>(null);
-  const [authChecked, setAuthChecked] = useState(false);
+  const user = useAccountUser();
+  const userId = user?.id ?? null;
   const [balance, setBalance] = useState<number | null>(null);
   const [ownedShares, setOwnedShares] = useState(0);
   const [avgPrice, setAvgPrice] = useState<number | null>(null);
@@ -67,6 +68,16 @@ export default function ListingPage(props: PageProps) {
   const [adjustments, setAdjustments] = useState<Adjustment[]>([]);
   const [readings, setReadings] = useState<PastReadings[]>([]);
 
+  // when someone else signs in, or nobody is any more, the position goes with the last account
+  const [shownFor, setShownFor] = useState(userId);
+  if (shownFor !== userId) {
+    setShownFor(userId);
+    setBalance(null);
+    setOwnedShares(0);
+    setAvgPrice(null);
+    setPending(null);
+  }
+
   const isDark = usePrefersDark();
   const supabase = createClient();
 
@@ -75,23 +86,11 @@ export default function ListingPage(props: PageProps) {
   const here = `/asset/${owner}/${repo}`;
   const signInHref = `/login?next=${encodeURIComponent(here)}`;
   const demo = useDemo(here);
-  useEffect(() => {
-    const check = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      setUserId(user?.id ?? null);
-      setAuthChecked(true);
-    };
-    check();
-  }, [supabase]);
 
   const fetchBalance = async (uid: string) => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/balance/${uid}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (res.ok) setBalance(Number((await res.json()).balance));
+      const answer = await readLedger(`/api/balance/${uid}`);
+      if (answer?.ok) setBalance(Number(answer.body.balance));
     } catch {
       console.error(ERROR.ledger);
     }
@@ -99,15 +98,10 @@ export default function ListingPage(props: PageProps) {
 
   const fetchPosition = async (uid: string) => {
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return;
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/portfolio/${uid}`, {
-        headers: { Authorization: `Bearer ${session.access_token}` },
-      });
-      if (!res.ok) return;
-      const data = await res.json();
+      const answer = await readLedger(`/api/portfolio/${uid}`);
+      if (!answer?.ok) return;
       // only this listing matters here, not the whole book
-      const holding = (data.portfolio || []).find(
+      const holding = (answer.body.portfolio || []).find(
         (h: HoldingRow) => h.ticker.toLowerCase() === ticker.toLowerCase()
       );
       setOwnedShares(holding ? holding.shares : 0);
@@ -512,7 +506,7 @@ export default function ListingPage(props: PageProps) {
           <aside className="lg:sticky lg:top-28">
             <SectionRule label={SECTIONS.ticket} className="mb-5" />
 
-            {authChecked && !userId ? (
+            {user === null ? (
               // a visitor gets the way in instead of an empty position
               <Panel className="p-4">
                 <p className="text-[13px] leading-relaxed text-ink-2">{LISTING.visitor}</p>
