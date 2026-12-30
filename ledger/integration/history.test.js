@@ -42,6 +42,47 @@ test('older prices are scaled by each change of formula since, and say how many'
     assert.deepStrictEqual(listing.sparkline, [15, 24]);
 });
 
+test("each day's point is its last price from a formula the chart draws", async () => {
+    await ledger.addRepo('owner/repo', { price: 24 });
+    // times are in the database's own time zone, which is what splits the days
+    const at = (time, price, version) => ledger.db.query(
+        `INSERT INTO price_history (ticker, price, pricing_version, created_at)
+         VALUES ('owner/repo', $1, $2, $3::text::timestamptz)`, [price, version, time]
+    );
+    // the first adjusted prices are from this moment
+    await at('2026-08-27 15:59:59+00', 900, null);
+    await at('2026-08-27 16:00:00+00', 1, 'PRICING-2-adjusted');
+    // a day with only old prices, and one where they came last
+    await at('2026-09-10 12:00', 900, null);
+    await at('2026-09-12 12:00', 2, 'PRICING-2-adjusted');
+    await at('2026-09-12 13:00', 900, null);
+    await at('2026-09-12 14:00', 900, 'PRICING-1');
+    // either side of midnight
+    await at('2026-10-01 00:00', 3, 'PRICING-2');
+    await at('2026-10-01 23:59:59.999999', 4, 'PRICING-2');
+    await at('2026-10-02 00:00', 5, 'PRICING-2');
+    // the day the formula changed, then weeks without prices
+    await at('2026-10-03 09:00', 6, 'PRICING-2');
+    await at('2026-10-03 10:00', 7, 'PRICING-3');
+    await at('2026-11-20 10:00', 8, 'PRICING-3');
+
+    const days = (await history('owner/repo')).history.map((p) => [p.time, p.value]);
+    assert.strictEqual(days.length, 6);
+    assert.strictEqual(days[0][1], 1); // which day this is depends on the time zone
+    assert.deepStrictEqual(days.slice(1), [
+        ['2026-09-12', 2], ['2026-10-01', 4], ['2026-10-02', 5], ['2026-10-03', 7], ['2026-11-20', 8],
+    ]);
+});
+
+test('a listing with only old prices, or none, has an empty history', async () => {
+    await ledger.addRepo('owner/old', { price: 24 });
+    await ledger.addRepo('owner/none', { price: 24 });
+    await point('owner/old', 3, { price: 900, version: null });
+    await point('owner/old', 2, { price: 900, version: 'PRICING-1' });
+    assert.deepStrictEqual((await history('owner/old')).history, []);
+    assert.deepStrictEqual((await history('owner/none')).history, []);
+});
+
 test("a listing that hasn't moved to the new formula shows its prices as they were", async () => {
     await ledger.addRepo('owner/repo', { price: 10, version: 'PRICING-2' });
     await point('owner/repo', 60, { price: 8, version: 'PRICING-2-adjusted' });
