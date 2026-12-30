@@ -31,6 +31,98 @@ const RANGES = [
   { key: "ALL", days: Infinity },
 ] as const;
 const RANGE_KEYS = RANGES.map((r) => r.key);
+type Range = (typeof RANGES)[number]["key"];
+
+// the price history as an area chart. it's created once and stays while the range, the prices and
+// the theme change
+function PriceChart({ data, range, dark }: { data: ChartData[]; range: Range; dark: boolean }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const chartRef = useRef<{ chart: IChartApi; series: ISeriesApi<"Area"> } | null>(null);
+
+  useEffect(() => {
+    // a canvas can't resolve css variables, so the mono's real family names get read off
+    // the page
+    const mono = getComputedStyle(document.documentElement).getPropertyValue("--font-spline").trim() || "monospace";
+
+    const chart = createChart(boxRef.current!, {
+      // the size follows the box, and the days in view stay in view when it changes
+      autoSize: true,
+      timeScale: { borderVisible: true, timeVisible: false, lockVisibleTimeRangeOnResize: true },
+      rightPriceScale: { borderVisible: true },
+      // the page keeps the scroll wheel and vertical swipes. drag and pinch still move
+      // and zoom the chart
+      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
+      layout: {
+        background: { type: ColorType.Solid, color: "transparent" },
+        // axis figures in the same mono as every other number in the product
+        fontFamily: mono,
+        fontSize: 11,
+        attributionLogo: false,
+      },
+      // horizontal gridlines only
+      grid: { vertLines: { visible: false } },
+      crosshair: { vertLine: { width: 1, style: 3 }, horzLine: { width: 1, style: 3 } },
+    });
+    const series = chart.addSeries(AreaSeries, {
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    chartRef.current = { chart, series };
+
+    return () => {
+      chart.remove();
+      chartRef.current = null;
+    };
+  }, []);
+
+  // literal colours from the theme tokens, since lightweight-charts can't read css variables.
+  // the line is bright sulfur on dark and a darker olive on light
+  useEffect(() => {
+    const { chart, series } = chartRef.current!;
+    const ink3 = dark ? "#86846F" : "#78766A";
+    const ink = dark ? "#EDEDE0" : "#16160E";
+    const rule = dark ? "#29291C" : "#E5E5E1";
+    chart.applyOptions({
+      layout: { textColor: ink3 },
+      grid: { horzLines: { color: rule } },
+      crosshair: {
+        vertLine: { color: ink, labelBackgroundColor: ink },
+        horzLine: { color: ink, labelBackgroundColor: ink },
+      },
+      rightPriceScale: { borderColor: rule },
+      timeScale: { borderColor: rule },
+    });
+    series.applyOptions({
+      lineColor: dark ? "#DCEC3A" : "#6F7A00",
+      topColor: dark ? "rgba(220,236,58,0.20)" : "rgba(220,236,58,0.22)",
+      bottomColor: "rgba(220,236,58,0)",
+    });
+  }, [dark]);
+
+  // new prices leave a zoomed or dragged chart where it is. one that shows every day still does
+  // when a day is added
+  useEffect(() => {
+    const { chart, series } = chartRef.current!;
+    const shown = chart.timeScale().getVisibleLogicalRange();
+    const whole = !shown || (shown.from < 0.5 && shown.to > series.data().length - 1.5);
+    series.setData(data);
+    if (whole) chart.timeScale().fitContent();
+  }, [data]);
+
+  // a newly chosen range is shown whole, whatever was zoomed or dragged before
+  useEffect(() => {
+    const { chart } = chartRef.current!;
+    chart.timeScale().fitContent();
+    chart.priceScale("right").setAutoScale(true);
+    // a long press holds the crosshair until the next tap on the chart, and swipes only move it
+    // until then. a mouse leaving the chart ends that too
+    boxRef.current!.querySelectorAll("canvas").forEach((c) => c.dispatchEvent(new MouseEvent("mouseleave")));
+  }, [range]);
+
+  return <div ref={boxRef} className="h-[380px] w-full" />;
+}
 
 // the single-repo page: price and its move up top, then the chart and period stats, the
 // valuation breakdown, and the buy/sell ticket
@@ -39,16 +131,12 @@ export default function ListingPage(props: PageProps) {
   const { owner, repo } = params;
   const ticker = `${owner}/${repo}`.toUpperCase();
 
-  const chartContainerRef = useRef<HTMLDivElement>(null);
-  const chartRef = useRef<IChartApi | null>(null);
-  const seriesRef = useRef<ISeriesApi<"Area"> | null>(null);
-
   const [history, setHistory] = useState<ChartData[]>([]);
   const [currentPrice, setCurrentPrice] = useState<number | null>(null);
   const [asset, setAsset] = useState<AssetMetrics | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listed, setListed] = useState<boolean | null>(null); // null while unknown
-  const [range, setRange] = useState<(typeof RANGES)[number]["key"]>("30D");
+  const [range, setRange] = useState<Range>("30D");
 
   const user = useAccountUser();
   const userId = user?.id ?? null;
@@ -220,82 +308,6 @@ export default function ListingPage(props: PageProps) {
     };
   }, [history, range, scaledDays]);
 
-  // the chart gets rebuilt from scratch when the theme changes, since lightweight-charts
-  // doesn't restyle an existing instance cleanly
-  useEffect(() => {
-    if (!chartContainerRef.current || view.data.length === 0 || listed !== true) return;
-
-    const dark = isDark;
-    // literal colours from the theme tokens, since lightweight-charts can't read css
-    // variables. the line is bright sulfur on dark and a darker olive on light
-    const ink3 = dark ? "#86846F" : "#78766A";
-    const ink = dark ? "#EDEDE0" : "#16160E";
-    const rule = dark ? "#29291C" : "#E5E5E1";
-    const brand = dark ? "#DCEC3A" : "#6F7A00";
-    const wash = dark ? "rgba(220,236,58,0.20)" : "rgba(220,236,58,0.22)";
-    const fade = dark ? "rgba(220,236,58,0)" : "rgba(220,236,58,0)";
-
-    // a canvas can't resolve css variables, so the mono's real family names get read off
-    // the page
-    const mono = getComputedStyle(document.documentElement).getPropertyValue("--font-spline").trim() || "monospace";
-
-    const chart = createChart(chartContainerRef.current, {
-      // the page keeps the scroll wheel and vertical swipes. drag and pinch still move
-      // and zoom the chart
-      handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-      handleScale: { mouseWheel: false, pinch: true, axisPressedMouseMove: true, axisDoubleClickReset: true },
-      layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
-        textColor: ink3,
-        // axis figures in the same mono as every other number in the product
-        fontFamily: mono,
-        fontSize: 11,
-        attributionLogo: false,
-      },
-      grid: {
-        // horizontal gridlines only
-        vertLines: { visible: false },
-        horzLines: { color: rule },
-      },
-      crosshair: {
-        vertLine: { color: ink, width: 1, style: 3, labelBackgroundColor: ink },
-        horzLine: { color: ink, width: 1, style: 3, labelBackgroundColor: ink },
-      },
-      rightPriceScale: { borderVisible: true, borderColor: rule },
-      timeScale: { borderVisible: true, borderColor: rule, timeVisible: false },
-      width: chartContainerRef.current.clientWidth,
-      height: 380,
-    });
-
-    const series = chart.addSeries(AreaSeries, {
-      lineColor: brand,
-      topColor: wash,
-      bottomColor: fade,
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-
-    series.setData(view.data);
-    chart.timeScale().fitContent();
-
-    chartRef.current = chart;
-    seriesRef.current = series;
-
-    // the library doesn't track its container's width on its own
-    const onResize = () => {
-      if (chartContainerRef.current && chartRef.current) {
-        chartRef.current.applyOptions({ width: chartContainerRef.current.clientWidth });
-      }
-    };
-    window.addEventListener("resize", onResize);
-
-    return () => {
-      window.removeEventListener("resize", onResize);
-      chart.remove(); // otherwise every theme change leaks an instance
-    };
-  }, [view.data, isDark, listed]);
-
   const openTicket = (action: "BUY" | "SELL") => {
     if (currentPrice === null || !userId || listed !== true) return;
     if (action === "SELL" && ownedShares === 0) return;
@@ -461,7 +473,7 @@ export default function ListingPage(props: PageProps) {
                     <p className="text-sm text-ink-2">{LISTING.chartPending}</p>
                   </div>
                 ) : (
-                  <div ref={chartContainerRef} className="h-[380px] w-full" />
+                  <PriceChart data={view.data} range={range} dark={isDark} />
                 )}
               </Panel>
 
