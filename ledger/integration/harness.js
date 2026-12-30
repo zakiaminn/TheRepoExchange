@@ -22,6 +22,7 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
 const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const CRON_SECRET = 'test-cron-secret';
 const POOL_SIZE = 10; // the ledger's own limit on open connections
+const TEST_APP = 'trx-tests'; // the name on the tests' own connections, so they can be told from the ledger's
 
 // where pg would really connect for a url, after any host in the query string or environment.
 // throws unless that's this machine
@@ -50,7 +51,7 @@ async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL
 
     const auth = [server.user, server.password].filter(Boolean).map(encodeURIComponent).join(':');
     const host = server.host.includes(':') ? `[${server.host}]` : server.host;
-    const db = new Pool({ ...server, database, max: 4 });
+    const db = new Pool({ ...server, database, max: 4, application_name: TEST_APP });
     await db.query(fs.readFileSync(path.join(__dirname, 'supabase.sql'), 'utf8'));
 
     return {
@@ -334,6 +335,19 @@ async function startLedger() {
         throw new Error(`Expected ${count} queries waiting on a lock.`);
     }
 
+    // closes the ledger's connections from the database's side and waits until they're gone.
+    // returns how many there were
+    async function dropConnections() {
+        const theirs = 'FROM pg_stat_activity WHERE datname = current_database() AND application_name <> $1';
+        const dropped = await db.query(`SELECT pg_terminate_backend(pid) ${theirs}`, [TEST_APP]);
+        for (let i = 0; i < 100; i++) {
+            const open = await db.query(`SELECT 1 ${theirs}`, [TEST_APP]);
+            if (open.rowCount === 0) return dropped.rowCount;
+            await sleep(20);
+        }
+        throw new Error("The ledger's connections are still open.");
+    }
+
     // locks an account's row like a trade does, and returns the function that lets go
     async function lockAccount(user) {
         const client = await db.connect();
@@ -363,7 +377,7 @@ async function startLedger() {
 
     return {
         db, auth, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo, elapse, settle,
-        removeDemos, discovery, waiting, lockAccount, atOnce, reset, stop,
+        removeDemos, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
     };
 }
 

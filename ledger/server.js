@@ -39,22 +39,27 @@ const RETRYABLE_SQLSTATES = new Set(['40P01', '40001']);
 async function runInTransaction(executor, attempts = 3) {
     for (let attempt = 1; ; attempt++) {
         const client = await pool.connect();
+        let broken;
         try {
             await client.query('BEGIN');
             const result = await executor(client);
             await client.query('COMMIT');
             return result;
         } catch (error) {
-            // rollback can fail too if the connection is already broken. that gets
-            // swallowed so the original error is the one that surfaces
-            try { await client.query('ROLLBACK'); } catch { /* connection's gone */ }
+            // rollback fails too if the connection is broken. the original error is still the
+            // one that surfaces, and the connection is closed instead of going back to the pool
+            try {
+                await client.query({ text: 'ROLLBACK', query_timeout: 2000 });
+            } catch (rollbackError) {
+                broken = rollbackError;
+            }
             if (RETRYABLE_SQLSTATES.has(error.code) && attempt < attempts) {
                 console.warn(`[Ledger] retrying trade after ${error.code} (attempt ${attempt})`);
                 continue;
             }
             throw error;
         } finally {
-            client.release();
+            client.release(broken);
         }
     }
 }
@@ -173,15 +178,28 @@ const demoListingLimiter = limiter(10, "Too many requests to add repositories fr
 // the connection pool for postgres. ssl gets turned on for supabase connections since
 // they require it, rejectUnauthorized false because supabase's cert chain doesn't always
 // play nice with node's default ca bundle. the timeouts make a busy pool or a slow query
-// fail in seconds instead of hanging the request
+// fail in seconds instead of hanging the request. query_timeout is the ledger's own clock, for
+// when the connection is dead and the database can't answer at all.
+// up to `min` connections stay open however long they're idle, and any above that close after 30
+// idle seconds. keepalive checks each one after 10 quiet seconds, so a dead one gets closed
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('supabase') ? { rejectUnauthorized: false } : false,
+    min: 4,
     max: 10,
     connectionTimeoutMillis: 5000,
     idleTimeoutMillis: 30000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10000,
     statement_timeout: 10000,
+    query_timeout: 12000,
 });
+
+// a lost connection is an 'error' event, which would stop the process if nothing listened. the
+// pool removes an idle one and opens another when it's needed. one that's lost during a
+// transaction has its own event, and the query that fails reports it
+pool.on('error', (error) => console.warn(`[Ledger] Idle database connection lost: ${error.message}`));
+pool.on('connect', (client) => client.on('error', () => {}));
 
 // this is a separate supabase client just for verifying jwts server-side, it doesn't touch
 // the database directly at all, that's what the pg pool above is for
