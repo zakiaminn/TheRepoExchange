@@ -143,6 +143,7 @@ app.use(cors({
     },
     methods: ['GET', 'POST', 'OPTIONS'],
     credentials: true,
+    maxAge: 2 * 60 * 60, // seconds a browser remembers this for. chrome stops at two hours
     optionsSuccessStatus: 200
 }));
 app.use(express.json({ limit: '10kb' }));
