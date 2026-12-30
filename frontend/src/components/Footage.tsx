@@ -22,10 +22,13 @@ const subscribe = (l: () => void) => {
 const usePaused = () => useSyncExternalStore(subscribe, () => store.paused, () => false);
 const useMounted = () => useSyncExternalStore(subscribe, () => store.mounted, () => 0);
 
-// a muted, looping screen recording. it only loads as it nears the screen, plays while
-// it's at least a quarter visible, and pauses when it scrolls away. with reduced motion
-// it shows its poster and never plays. without a clip or poster it renders a labelled
-// placeholder at the same size
+// how far off the screen a poster starts to load, in browsers that would wait longer
+const POSTER_MARGIN = "2000px 0px";
+
+// a muted, looping screen recording over its poster. the poster is a lazy image, and the
+// video only loads as it nears the screen, plays while it's at least a quarter visible, and
+// pauses when it scrolls away. with reduced motion the poster shows and the video never
+// plays. without a clip or poster it renders a labelled placeholder at the same size
 export function Footage({
   clip,
   label,
@@ -42,6 +45,7 @@ export function Footage({
   className?: string;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const posterRef = useRef<HTMLImageElement>(null);
   const paused = usePaused();
   const hasVideo = !!(clip?.webm || clip?.mp4);
 
@@ -54,6 +58,29 @@ export function Footage({
       store.emit();
     };
   }, [hasVideo]);
+
+  // starts the poster's load once it's within the margin. if the load fails the poster is
+  // hidden, so the frame stays plain instead of showing a broken image icon
+  useEffect(() => {
+    const poster = posterRef.current;
+    if (!poster) return;
+    const hide = () => poster.classList.add("invisible");
+    if (poster.complete && poster.naturalWidth === 0) hide();
+    poster.addEventListener("error", hide);
+    const io = new IntersectionObserver(
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        poster.loading = "eager";
+        io.disconnect();
+      },
+      { rootMargin: POSTER_MARGIN }
+    );
+    io.observe(poster);
+    return () => {
+      io.disconnect();
+      poster.removeEventListener("error", hide);
+    };
+  }, [hasVideo, clip?.poster]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -82,20 +109,26 @@ export function Footage({
   }, [hasVideo]);
 
   const screen = hasVideo ? (
-    <video
-      ref={videoRef}
-      muted
-      loop
-      playsInline
-      preload="none"
-      poster={clip?.poster}
-      data-paused={paused || undefined}
-      className="block h-full w-full object-cover"
-    >
-      {/* mp4 first, since h.264 comes out smaller than vp9 for flat ui recordings */}
-      {clip?.mp4 && <source src={clip.mp4} type="video/mp4" />}
-      {clip?.webm && <source src={clip.webm} type="video/webm" />}
-    </video>
+    <div className="relative h-full w-full bg-paper-2">
+      {/* the video is see-through until it has a frame, so the poster shows behind it */}
+      {clip?.poster && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img ref={posterRef} loading="lazy" src={clip.poster} alt="" className="absolute inset-0 h-full w-full object-cover" />
+      )}
+      <video
+        ref={videoRef}
+        muted
+        loop
+        playsInline
+        preload="none"
+        data-paused={paused || undefined}
+        className="relative block h-full w-full object-cover"
+      >
+        {/* mp4 first, since h.264 comes out smaller than vp9 for flat ui recordings */}
+        {clip?.mp4 && <source src={clip.mp4} type="video/mp4" />}
+        {clip?.webm && <source src={clip.webm} type="video/webm" />}
+      </video>
+    </div>
   ) : clip?.poster ? (
     // eslint-disable-next-line @next/next/no-img-element
     <img src={clip.poster} alt="" loading="lazy" decoding="async" className="block h-full w-full object-cover object-top" />
