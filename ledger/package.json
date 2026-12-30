@@ -4,7 +4,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node calls.test.js && node limits.test.js && node account.test.js && node demo.test.js && node pricing.test.js",
+    "test": "node calls.test.js && node limits.test.js && node account.test.js && node demo.test.js && node auth.test.js && node pricing.test.js",
     "test:integration": "node --test integration/*.test.js",
     "start": "node server.js",
     "dev": "node --watch server.js"
@@ -18,6 +18,7 @@
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
     "express-rate-limit": "^8.5.2",
+    "jose": "^6.3.1",
     "pg": "^8.20.0"
   }
 }
