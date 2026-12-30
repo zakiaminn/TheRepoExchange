@@ -134,39 +134,28 @@ async function startGitHub(repos) {
     return server;
 }
 
-async function freePort() {
-    const server = http.createServer().listen(0);
-    await once(server, 'listening');
-    const { port } = server.address();
-    server.close();
-    await once(server, 'close');
-    return port;
-}
-
-// starts server.js and waits until it answers. it runs from this folder and with its own
+// starts server.js on a port the system picks, and waits until child.js says which. it runs from this folder and with its own
 // environment, so it never reads ledger/.env
 async function startServer(databaseUrl, authPort, githubPort) {
-    const port = await freePort();
-    const child = spawn(process.execPath, ['--require', path.join(__dirname, 'github.js'), path.join(__dirname, '..', 'server.js')], {
+    const child = spawn(process.execPath, ['--require', path.join(__dirname, 'child.js'), path.join(__dirname, '..', 'server.js')], {
         cwd: __dirname,
         env: {
             PATH: process.env.PATH,
-            PORT: String(port),
+            PORT: '0',
             DATABASE_URL: databaseUrl,
             SUPABASE_URL: `http://127.0.0.1:${authPort}`,
             SUPABASE_ANON_KEY: 'test-anon-key',
             CRON_SECRET,
             GITHUB_STAND_IN: `http://127.0.0.1:${githubPort}`,
         },
-        stdio: ['ignore', 'ignore', 'inherit'],
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     process.once('exit', () => child.kill());
 
-    const base = `http://127.0.0.1:${port}`;
-    for (let i = 0; i < 100 && child.exitCode === null; i++) {
-        if (await fetch(base).then((res) => res.ok, () => false)) return { base, child };
-        await sleep(100);
-    }
+    const started = await Promise.race([
+        once(child, 'message'), once(child, 'exit').then(() => null), sleep(10_000, null, { ref: false }),
+    ]);
+    if (started) return { base: `http://127.0.0.1:${started[0].port}`, child };
     child.kill();
     throw new Error('The ledger did not start.');
 }
