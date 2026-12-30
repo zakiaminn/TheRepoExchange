@@ -15,3 +15,12 @@ net.Server.prototype.listen = function (...args) {
     this.once('listening', () => process.send({ port: this.address().port }));
     return listen.apply(this, args);
 };
+
+// moves the clock ahead when the harness says so, and answers once it has
+const { now } = Date;
+let ahead = 0;
+Date.now = () => now() + ahead;
+process.on('message', ({ pass }) => {
+    ahead += pass;
+    process.send('passed');
+});

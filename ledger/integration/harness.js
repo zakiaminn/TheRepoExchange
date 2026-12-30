@@ -11,6 +11,7 @@ const { randomUUID } = require('crypto');
 const { once } = require('events');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const path = require('path');
 const { setTimeout: sleep } = require('timers/promises');
 const { Client, Pool } = require('pg');
@@ -86,18 +87,22 @@ async function migrate(db, pick = () => true) {
 
 // answers for supabase's auth api: the public key its tokens are signed with, whose token one is,
 // from the database like supabase does, and its public settings from `settings`. `asked` counts
-// the times it was asked about a token, and nobody can read the key while `published` is false
+// the times it was asked about a token and `settingsAsked` the times for its settings, which are an
+// error while `settings.down` is true. nobody can read the key while `published` is false
 async function startAuth(settings, db) {
     const key = makeKey();
     const signedOut = new Set();
-    const auth = { key, asked: 0, published: true };
+    const auth = { key, asked: 0, settingsAsked: 0, published: true };
 
     const server = auth.server = http.createServer(async (req, res) => {
         const send = (status, body) => {
             res.writeHead(status, { 'content-type': 'application/json' });
             res.end(JSON.stringify(body));
         };
-        if (req.url === '/auth/v1/settings') return send(200, settings);
+        if (req.url === '/auth/v1/settings') {
+            auth.settingsAsked += 1;
+            return settings.down ? send(500, { msg: 'unavailable' }) : send(200, settings);
+        }
         if (req.url === '/auth/v1/.well-known/jwks.json') {
             return auth.published ? send(200, { keys: [key.jwk] }) : send(500, { msg: 'unavailable' });
         }
@@ -134,6 +139,33 @@ async function startGitHub(repos) {
     return server;
 }
 
+// stands between the ledger and postgres. `sent` is everything the ledger has sent, sql included,
+// and `tried` counts its connections. cut() closes them and refuses new ones until restore()
+async function startProxy({ host, port }) {
+    const open = new Set();
+    const proxy = { sent: '', tried: 0, down: false };
+    proxy.server = net.createServer((ledger) => {
+        proxy.tried += 1;
+        if (proxy.down) return ledger.destroy();
+        const postgres = net.connect(port, host);
+        ledger.on('data', (data) => { proxy.sent += data.toString('latin1'); });
+        ledger.pipe(postgres).pipe(ledger);
+        for (const [socket, other] of [[ledger, postgres], [postgres, ledger]]) {
+            open.add(socket);
+            socket.on('error', () => {});
+            socket.on('close', () => { open.delete(socket); other.destroy(); });
+        }
+    }).listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+
+    proxy.cut = () => {
+        proxy.down = true;
+        for (const socket of open) socket.destroy();
+    };
+    proxy.restore = () => { proxy.down = false; };
+    return proxy;
+}
+
 // starts server.js on a port the system picks, and waits until child.js says which. it runs from this folder and with its own
 // environment, so it never reads ledger/.env
 async function startServer(databaseUrl, authPort, githubPort) {
@@ -166,7 +198,7 @@ async function startLedger() {
     const { db } = database;
     const settings = { external: { anonymous_users: true }, disable_signup: false };
     const github = new Map();
-    let auth, githubApi, server;
+    let auth, githubApi, proxy, server;
 
     async function stop() {
         if (server && server.child.exitCode === null) {
@@ -177,6 +209,8 @@ async function startLedger() {
             stub.closeAllConnections();
             stub.close();
         }
+        proxy?.cut();
+        proxy?.server.close();
         await database.drop();
     }
 
@@ -184,7 +218,10 @@ async function startLedger() {
         await migrate(db);
         auth = await startAuth(settings, db);
         githubApi = await startGitHub(github);
-        server = await startServer(database.url, auth.server.address().port, githubApi.address().port);
+        const databaseUrl = new URL(database.url);
+        proxy = await startProxy(localServer(database.url));
+        databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
+        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port);
     } catch (error) {
         await stop();
         throw error;
@@ -302,13 +339,16 @@ async function startLedger() {
     const settle = scheduled('/api/calls/settle');
     const removeDemos = scheduled('/api/demo/cleanup');
 
+    // moves the ledger's clock ahead, for what it keeps for a while
+    async function passTime(ms) {
+        server.child.send({ pass: ms });
+        await once(server.child, 'message');
+    }
+
     // the board once the ledger's five second cache has run out
     async function discovery() {
-        for (;;) {
-            const res = await request('GET', '/api/discovery');
-            if (res.headers.get('x-cache') !== 'HIT') return res.body;
-            await sleep(250);
-        }
+        await passTime(5000);
+        return (await request('GET', '/api/discovery')).body;
     }
 
     // waits until `count` of the ledger's queries are waiting on a lock
@@ -365,8 +405,8 @@ async function startLedger() {
     };
 
     return {
-        base: server.base, db, auth, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo,
-        elapse, settle, removeDemos, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
+        base: server.base, db, auth, proxy, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo,
+        elapse, settle, removeDemos, passTime, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
     };
 }
 

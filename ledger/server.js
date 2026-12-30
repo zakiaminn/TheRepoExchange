@@ -1134,21 +1134,31 @@ app.get('/api/listings/mine', authGate, verifyRead, readLimiter, async (req, res
     }
 });
 
-// in-memory cache so the db sees at most one discovery query every 5 seconds however much
+// in-memory cache so the db is asked about the listings at most once every 5 seconds however much
 // traffic there is. concurrent misses share the one query that's already running. it's short
-// because order tickets take their price from here
+// because order tickets take their price from here. `json` is `data` as it's sent, and `lines` has
+// each listing's sparkline with the version of its row it was read for
 const CACHE_TTL_MS = 5000;
 const MORE_REPOS = 'More repos'; // same name as in data-engine/worker.py
-const discovery = { data: null, at: 0, inflight: null };
+const discovery = { data: null, json: '', lines: new Map(), at: 0, failed: false, inflight: null };
 
 async function loadDiscovery() {
+    // xmin is the transaction that last wrote the row. a new price, or a move to another formula,
+    // is written in the same transaction as the history the sparkline is drawn from
     const result = await pool.query(
         `SELECT ticker, current_price, category, raw_stars, priced_at,
-                github_node_id, github_name
+                github_node_id, github_name, xmin::text AS version
          FROM repositories WHERE is_active = TRUE AND source = 'worker'
          ORDER BY raw_stars DESC`
     );
-    const lines = await sparklines(pool, result.rows.map((r) => r.ticker));
+
+    // sparklines are only read for the listings that were written since the last time, or that
+    // weren't on the board then
+    const isKept = (r) => discovery.lines.get(r.ticker)?.version === r.version;
+    const read = await sparklines(pool, result.rows.filter((r) => !isKept(r)).map((r) => r.ticker));
+    const lines = new Map(result.rows.map((r) => [
+        r.ticker, isKept(r) ? discovery.lines.get(r.ticker) : { version: r.version, prices: read[r.ticker] || [] },
+    ]));
 
     // dedupe listings of the same repo under different tickers (react/react and
     // facebook/react). github redirects an alias to the canonical repo and returns the
@@ -1172,9 +1182,9 @@ async function loadDiscovery() {
     // group everything by category so the frontend can render each key as its own
     // board without doing any grouping on its end
     const grouped = {};
-    for (const { github_node_id, github_name, ...repo } of byIdentity.values()) {
+    for (const { github_node_id, github_name, version, ...repo } of byIdentity.values()) {
         const categoryName = repo.category || "Uncategorized";
-        (grouped[categoryName] ||= []).push({ ...repo, sparkline: lines[repo.ticker] || [] });
+        (grouped[categoryName] ||= []).push({ ...repo, sparkline: lines.get(repo.ticker).prices });
     }
     // repos that aged out of the new ones go last
     if (grouped[MORE_REPOS]) {
@@ -1182,17 +1192,21 @@ async function loadDiscovery() {
         delete grouped[MORE_REPOS];
         grouped[MORE_REPOS] = more;
     }
-    discovery.data = grouped;
-    discovery.at = Date.now();
+    Object.assign(discovery, { data: grouped, json: JSON.stringify(grouped), lines });
     return grouped;
 }
 
 const discoveryIsFresh = () => discovery.data !== null && Date.now() - discovery.at < CACHE_TTL_MS;
 
-// the board from the cache, or from the database once that's run out
+// the board from the cache, or from the database once that's run out. after a failure the last
+// good copy counts as fresh too, so a database that's down is only tried every 5 seconds
 function currentDiscovery() {
     if (discoveryIsFresh()) return discovery.data;
-    discovery.inflight ||= loadDiscovery().finally(() => { discovery.inflight = null; });
+    const finished = (failed) => Object.assign(discovery, { failed, at: Date.now(), inflight: null });
+    discovery.inflight ||= loadDiscovery().then(
+        (data) => { finished(false); return data; },
+        (error) => { finished(true); throw error; }
+    );
     return discovery.inflight;
 }
 
@@ -1201,22 +1215,18 @@ function currentDiscovery() {
 const discoveryLimiter = limiter(240, "Too many requests. Wait a moment and try again.");
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=5');
-    if (discoveryIsFresh()) {
-        // x-cache header is handy for debugging in devtools
-        res.setHeader('X-Cache', 'HIT');
-        return res.json(discovery.data);
-    }
+    // x-cache header is handy for debugging in devtools
+    const sendBoard = (cache) => res.set('X-Cache', cache).type('json').send(discovery.json);
+    if (discoveryIsFresh()) return sendBoard(discovery.failed ? 'STALE' : 'HIT');
 
     try {
-        const data = await currentDiscovery();
-        res.setHeader('X-Cache', 'MISS');
-        res.json(data);
+        await currentDiscovery();
+        sendBoard('MISS');
     } catch (error) {
         // a failed refresh keeps serving the last good data rather than an error
         if (discovery.data) {
             console.error(`[Ledger Error] Discovery refresh failed, serving stale: ${error.message}`);
-            res.setHeader('X-Cache', 'STALE');
-            return res.json(discovery.data);
+            return sendBoard('STALE');
         }
         // table might not exist yet if we haven't run migrations
         if (error.code === '42P01') {
