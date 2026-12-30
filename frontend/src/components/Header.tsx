@@ -4,14 +4,26 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
-import type { DiscoveryResponse } from "@/lib/api";
 import { Wordmark } from "@/components/Logo";
 import { DemoSignOut } from "@/components/DemoSignOut";
+import { getListings } from "@/lib/listings";
 import { useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { NAV, STATE, AUTH, DEMO } from "@/lib/copy";
 
 type TickerSuggestion = { ticker: string; category: string };
+
+// which repos are listed changes once an hour at most, so the search can use a copy that old
+const SEARCH_MS = 60 * 60 * 1000;
+// how long Enter waits for the list when it's pressed before the list is here
+const ENTER_MS = 1500;
+
+// up to seven listings with the text anywhere in them, so "react" surfaces facebook/react as
+// well as react/react
+function matching(tickers: TickerSuggestion[] | null, text: string): TickerSuggestion[] {
+  if (!tickers || text.trim().length === 0) return [];
+  return tickers.filter((t) => t.ticker.toLowerCase().includes(text.toLowerCase())).slice(0, 7);
+}
 
 // the top bar on every logged-in page: wordmark, search, nav and the account menu. it
 // returns null when there's no session, since the landing page brings its own nav
@@ -29,7 +41,7 @@ export function Header() {
   // which suggestion the arrow keys are on; -1 means none, and Enter falls
   // back to the first match
   const [active, setActive] = useState(-1);
-  const [tickers, setTickers] = useState<TickerSuggestion[]>([]);
+  const [tickers, setTickers] = useState<TickerSuggestion[] | null>(null); // null until they're loaded
 
   const supabase = createClient();
   const pathname = usePathname();
@@ -38,26 +50,24 @@ export function Header() {
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLFormElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const submits = useRef(0);
 
-  // populates the autocomplete index. filtering client-side means typing
-  // doesn't hit the api on every keystroke
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-        if (!res.ok) return;
-        const data = await res.json();
-
-        const flat: TickerSuggestion[] = Object.entries(data as DiscoveryResponse).flatMap(
-          ([category, repos]) => repos.map((r) => ({ ticker: r.ticker, category }))
-        );
-        setTickers(flat);
-      } catch {
-        // no autocomplete; typing owner/repo directly still works
-      }
-    };
-    load();
-  }, []);
+  // loads the autocomplete index when the search gets focus, from the page's own copy of the
+  // listings if it has one. filtering client-side means typing doesn't hit the api on every
+  // keystroke
+  const loadTickers = async (): Promise<TickerSuggestion[] | null> => {
+    try {
+      const flat = Object.entries(await getListings(SEARCH_MS)).flatMap(([category, repos]) =>
+        repos.map((r) => ({ ticker: r.ticker, category }))
+      );
+      setTickers(flat);
+      return flat;
+    } catch {
+      // no autocomplete; typing owner/repo directly still works
+      setTickers((t) => t ?? []);
+      return null;
+    }
+  };
 
   // dismiss the account menu and the suggestion list on any outside click
   useEffect(() => {
@@ -87,12 +97,7 @@ export function Header() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // matches anywhere in the string, so "react" surfaces facebook/react as
-  // well as react/react
-  const suggestions =
-    query.trim().length > 0
-      ? tickers.filter((t) => t.ticker.toLowerCase().includes(query.toLowerCase())).slice(0, 7)
-      : [];
+  const suggestions = matching(tickers, query);
 
   const goTo = (ticker: string) => {
     const [o, r] = ticker.split("/");
@@ -102,9 +107,18 @@ export function Header() {
     router.push(`/asset/${o.toLowerCase()}/${r.toLowerCase()}`);
   };
 
-  const onSearch = (e: React.FormEvent) => {
+  const onSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (suggestions.length > 0) return goTo(suggestions[Math.max(0, active)].ticker);
+    const submit = ++submits.current;
+    let found = suggestions;
+    if (tickers === null) {
+      const timeout = new Promise<null>((resolve) => window.setTimeout(resolve, ENTER_MS, null));
+      found = matching(await Promise.race([loadTickers(), timeout]), query);
+      // Enter was pressed again, or the search was changed or left in the meantime
+      const input = inputRef.current;
+      if (submit !== submits.current || input?.value !== query || document.activeElement !== input) return;
+    }
+    if (found.length > 0) return goTo(found[Math.max(0, active)].ticker);
     if (/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(query.trim())) goTo(query.trim());
   };
 
@@ -147,7 +161,10 @@ export function Header() {
           setActive(-1);
           setShowSuggestions(true);
         }}
-        onFocus={() => setShowSuggestions(true)}
+        onFocus={() => {
+          setShowSuggestions(true);
+          loadTickers();
+        }}
         onKeyDown={(e) => {
           if (!suggestions.length) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -170,7 +187,7 @@ export function Header() {
           /
         </span>
       )}
-      {showSuggestions && query.trim().length > 0 && (
+      {showSuggestions && tickers && query.trim().length > 0 && (
         <div id="search-suggestions" role="listbox" className="absolute left-0 right-0 top-full z-50 mt-1 max-h-72 overflow-y-auto border border-rule-2 bg-paper">
           {suggestions.length === 0 ? (
             <div className="px-3 py-2.5 text-xs text-ink-3">{STATE.noSuggestions}</div>
