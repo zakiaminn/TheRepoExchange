@@ -40,6 +40,12 @@ export async function generateMetadata({
   };
 }
 
+// anyone can type any address, so none are made at build time. each one is made the first time
+// it's asked for and kept until the next deploy, so everyone gets the same html
+export function generateStaticParams(): Params[] {
+  return [];
+}
+
 export default function AssetLayout({ children }: { children: React.ReactNode }) {
   return <KeptPageDemoProvider>{children}</KeptPageDemoProvider>;
 }
