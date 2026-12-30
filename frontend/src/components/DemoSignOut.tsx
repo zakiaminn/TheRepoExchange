@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { createClient } from "@/utils/supabase/client";
 import { DEMO, ERROR, ORDER } from "@/lib/copy";
+import { getAuth } from "@/lib/session";
 
 // asks before signing out of a demo account, since nobody can get back into one. going ahead
 // deletes it
@@ -11,7 +11,6 @@ export function DemoSignOut({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const supabase = createClient();
 
   useEffect(() => {
     dialog.current?.showModal();
@@ -20,8 +19,14 @@ export function DemoSignOut({ onClose }: { onClose: () => void }) {
   const signOut = async () => {
     setDeleting(true);
     setError(null);
+    const auth = await getAuth().catch(() => null);
+    if (!auth) {
+      setError(ERROR.signOut);
+      setDeleting(false);
+      return;
+    }
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session } } = await auth.getSession();
       if (session) {
         const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/demo/end`, {
           method: "POST",
@@ -33,7 +38,7 @@ export function DemoSignOut({ onClose }: { onClose: () => void }) {
           setDeleting(false);
           return;
         }
-        await supabase.auth.signOut({ scope: "local" });
+        await auth.signOut({ scope: "local" });
       }
       window.location.assign("/");
     } catch {

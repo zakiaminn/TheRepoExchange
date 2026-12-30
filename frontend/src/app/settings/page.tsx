@@ -3,14 +3,13 @@
 import { useState } from "react";
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
-import { createClient } from "@/utils/supabase/client";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { SectionRule, Panel, Field, Skeleton, Notice } from "@/components/ui";
 import { KeepAccount } from "@/components/KeepAccount";
 import { ACCOUNT, AUTH, DEMO, ERROR, NAV, NOTICE } from "@/lib/copy";
 import { demoEnds, isDemo } from "@/lib/demo";
 import { dateTime } from "@/lib/format";
-import { useAccountUser, useSignInRedirect } from "@/lib/session";
+import { getAuth, useAccountUser, useSignInRedirect } from "@/lib/session";
 
 // whether a confirmation link failed. /auth/callback sends those here with ?error=confirm
 const linkFailed = () => new URLSearchParams(window.location.search).get("error") === "confirm";
@@ -57,15 +56,13 @@ function Settings({ user }: { user: User }) {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<ToastMessage>(null);
 
-  const supabase = createClient();
-
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
     setMessage(null);
 
     try {
-      const { error } = await supabase.auth.updateUser({
+      const { error } = await (await getAuth()).updateUser({
         data: { first_name: firstName, last_name: lastName },
       });
       setMessage(

@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { createClient } from "@/utils/supabase/client";
 import { LandingPage } from "@/components/LandingPage";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
@@ -12,7 +11,7 @@ import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { firstListings, getListings, type ListingsCopy } from "@/lib/listings";
-import { readLedger, useAccountUser } from "@/lib/session";
+import { getSession, readLedger, useAccountUser } from "@/lib/session";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
@@ -100,7 +99,6 @@ export function Board({
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [feedDown, setFeedDown] = useState(false);
 
-  const supabase = createClient();
   const router = useRouter();
   const demo = useDemo("/listings");
 
@@ -219,7 +217,7 @@ export function Board({
     let keepOpen = false;
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await getSession();
       if (!session) throw new Error("no session");
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/buy`, {
         method: "POST",

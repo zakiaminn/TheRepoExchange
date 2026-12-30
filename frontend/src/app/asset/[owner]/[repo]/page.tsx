@@ -3,8 +3,7 @@
 import { useEffect, useMemo, useRef, useState, use } from "react";
 import { createChart, ColorType, IChartApi, ISeriesApi, AreaSeries, Time } from "lightweight-charts";
 import Link from "next/link";
-import { createClient } from "@/utils/supabase/client";
-import { readLedger, useAccountUser } from "@/lib/session";
+import { getSession, readLedger, useAccountUser } from "@/lib/session";
 import { usePrefersDark } from "@/lib/usePrefersDark";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
@@ -79,7 +78,6 @@ export default function ListingPage(props: PageProps) {
   }
 
   const isDark = usePrefersDark();
-  const supabase = createClient();
 
   // anyone can read a listing. trading needs an account, and signing in or opening a demo from
   // here comes back to this listing
@@ -178,7 +176,7 @@ export default function ListingPage(props: PageProps) {
     setAdding(true);
     setError(null);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await getSession();
       if (!session) throw new Error("no session");
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/listings`, {
         method: "POST",
@@ -315,7 +313,7 @@ export default function ListingPage(props: PageProps) {
     let keepOpen = false;
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const session = await getSession();
       if (!session) throw new Error("no session");
       const res = await fetch(
         `${process.env.NEXT_PUBLIC_API_URL}${action === "BUY" ? "/api/buy" : "/api/sell"}`,
