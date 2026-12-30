@@ -108,7 +108,7 @@ export function LandingPage({ initial = null }: { initial?: ListingsCopy | null 
   );
 
   return (
-    <div className="flex min-h-screen flex-col">
+    <div data-landing className="flex min-h-screen flex-col">
       {/* masthead */}
       <header
         className={`fixed inset-x-0 top-0 z-40 border-b transition-[background-color,border-color] duration-200 ${

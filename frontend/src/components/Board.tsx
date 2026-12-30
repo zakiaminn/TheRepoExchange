@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LandingPage } from "@/components/LandingPage";
 import { Toast, ToastMessage } from "@/components/Toast";
 import { OrderTicket } from "@/components/OrderTicket";
 import { MiniSparkline } from "@/components/MiniSparkline";
@@ -15,6 +15,18 @@ import { getSession, readLedger, useAccountUser } from "@/lib/session";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts, plural, pricedTime } from "@/lib/format";
 import { SECTIONS, COLUMNS, LABELS, STATE, ERROR, ORDER, BOARD, AUTH } from "@/lib/copy";
+
+// in a file of its own, so the listings don't bring it along. the server still sends its html, which
+// stays up as it came if the file can't be loaded: it can be read and its links work
+const LandingPage = dynamic(() =>
+  import("@/components/LandingPage").then(
+    (file) => file.LandingPage,
+    (error) => {
+      if (!document.querySelector("[data-landing]")) throw error;
+      return new Promise<never>(() => {});
+    }
+  )
+);
 
 type Repository = {
   ticker: string;
