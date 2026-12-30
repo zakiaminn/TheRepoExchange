@@ -297,6 +297,7 @@ export const ORDER = {
   rejected: (reason: string) => `Rejected. ${reason}`,
   insufficient: "Insufficient purchasing power.",
   noPosition: "No position to close.",
+  notLoaded: "The order ticket didn't load. Check your connection and try again.",
   repriced: (price: string) => `The price changed to ${price} after this page last loaded it.`,
   // the buying limit, and which half of it an order goes over
   limitShared: `Repositories under ${count(SMALL_REPO_STARS)} stars, and ones people added in the last ${JUST_ADDED_DAYS} days, share one limit. It covers what you hold, at cost, and what you buy in any ${LIMIT_DAYS} days.`,

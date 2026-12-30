@@ -6,7 +6,7 @@ import Link from "next/link";
 import { getSession, readLedger, useAccountUser } from "@/lib/session";
 import { usePrefersDark } from "@/lib/usePrefersDark";
 import { Toast, ToastMessage } from "@/components/Toast";
-import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
+import { OrderTicket } from "@/components/OrderTicket";
 import { SectionRule, Panel, Notice, Skeleton, Delta, Segmented } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { Valuation } from "@/components/Valuation";
@@ -581,7 +581,8 @@ export default function ListingPage(props: PageProps) {
         </div>
       </main>
 
-      <ConfirmTradeModal
+      <OrderTicket
+        load={userId !== null}
         trade={pending && currentPrice !== null ? { ...pending, ticker, price: currentPrice } : null}
         onQuantityChange={(q) => setPending((p) => p && { ...p, quantity: q })}
         balance={balance}

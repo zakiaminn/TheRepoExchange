@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { LandingPage } from "@/components/LandingPage";
 import { Toast, ToastMessage } from "@/components/Toast";
-import { ConfirmTradeModal } from "@/components/ConfirmTradeModal";
+import { OrderTicket } from "@/components/OrderTicket";
 import { MiniSparkline } from "@/components/MiniSparkline";
 import { SectionRule, Empty, Skeleton, SkeletonBoard } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
@@ -540,7 +540,8 @@ export function Board({
         )}
       </main>
 
-      <ConfirmTradeModal
+      <OrderTicket
+        load={userId !== null}
         trade={pending && { action: "BUY", ...pending }}
         onQuantityChange={(q) => setPending((p) => p && { ...p, quantity: q })}
         balance={balance}
