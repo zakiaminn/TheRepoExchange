@@ -17,9 +17,10 @@ from psycopg2.extensions import make_dsn
 
 from local_postgres import ROOT, local_server, test_database
 
-# set before the import, so the worker can't pick up a database or a token from .env
+# set before the import, so the worker can't pick up a database or a token from .env. without a
+# token it reads repos one at a time, which is the part of github that's stubbed here
 os.environ["DATABASE_URL"] = ""
-os.environ["GITHUB_TOKEN"] = "stubbed"
+os.environ["GITHUB_TOKEN"] = ""
 import switch_pricing  # noqa: E402
 import worker  # noqa: E402
 from pricing import compute_price  # noqa: E402

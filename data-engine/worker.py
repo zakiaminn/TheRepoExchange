@@ -42,6 +42,10 @@ CATEGORIES = {
 }
 
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
+GITHUB_GRAPHQL_URL = "https://api.github.com/graphql"
+# repos read in one graphql request. github ends a query after 10 seconds, and 25 repos take
+# about two
+BATCH_SIZE = 25
 MAX_ATTEMPTS = 5
 MAX_WAIT_SECONDS = 300
 # tries at a transaction while the database can't be reached. the waits come to two minutes
@@ -49,6 +53,19 @@ MAX_DB_ATTEMPTS = 7
 
 # the pricing formula is in pricing.py. this module only fetches the raw metrics and
 # hands them to compute_price
+
+# keeps the connection to github open between requests
+session = requests.Session()
+
+# what a batch asks about each repo
+REPO_FIELDS = """
+fragment metrics on Repository {
+  id databaseId nameWithOwner isPrivate description createdAt pushedAt
+  stargazerCount forkCount watchers { totalCount }
+  hasIssuesEnabled issues(states: OPEN) { totalCount }
+  hasPullRequestsEnabled pullRequests(states: OPEN) { totalCount }
+}
+"""
 
 
 def github_headers():
@@ -88,23 +105,28 @@ def is_rate_limited(response):
     return False
 
 
-def github_get(url, params=None):
-    """a github GET with exponential backoff on rate limits, server errors, and network
-    blips. returns the final response, or None if every attempt failed to connect."""
+def github_request(method, url, failed=lambda response: False, **options):
+    """a github request with exponential backoff on rate limits, server errors, network blips,
+    and answers that `failed` turns down. returns the final response, or None if every attempt
+    failed to connect."""
     response = None
     for attempt in range(MAX_ATTEMPTS):
         try:
-            response = requests.get(url, headers=github_headers(), params=params, timeout=10)
+            response = session.request(method, url, headers=github_headers(), **options)
         except requests.exceptions.RequestException as e:
             response = None
             logger.warning(f"GitHub request failed ({e}). Attempt {attempt + 1}/{MAX_ATTEMPTS}.")
         else:
-            if not (is_rate_limited(response) or response.status_code >= 500):
+            if not (is_rate_limited(response) or response.status_code >= 500 or failed(response)):
                 return response
             logger.warning(f"GitHub returned {response.status_code} for {url}. Attempt {attempt + 1}/{MAX_ATTEMPTS}.")
         if attempt < MAX_ATTEMPTS - 1:
             time.sleep(backoff_seconds(response, attempt))
     return response
+
+
+def github_get(url, params=None):
+    return github_request("GET", url, params=params, timeout=10)
 
 
 def get_open_pr_count(ticker):
@@ -154,6 +176,12 @@ def is_same_repo(known_id, m):
     return known_id in (m["node_id"], old_format)
 
 
+def shorten(description):
+    """a repo's description, capped so it doesn't blow up the ui or the db column."""
+    description = description or ""
+    return description if len(description) <= 500 else description[:497] + "..."
+
+
 def fetch_repo_metrics(ticker):
     """everything the price needs for one repo, from the single-repo endpoint plus the open
     pr count. returns a dict, "missing" if the repo is gone, private or blocked by github, or
@@ -170,17 +198,14 @@ def fetch_repo_metrics(ticker):
     if data.get("private"):
         return "missing"
 
+    read_at = datetime.now(timezone.utc)
     open_prs = get_open_pr_count(ticker)
     if open_prs is None:
         return None
     oi_total = data.get("open_issues_count", 0)   # open issues + open prs
 
-    description = data.get("description") or ""
-    # descriptions can get pretty long, cap it so it doesn't blow up the ui or the db column
-    if len(description) > 500:
-        description = description[:497] + "..."
-
     return {
+        "read_at": read_at,
         "stars": data.get("stargazers_count", 0),
         "forks": data.get("forks_count", 0),
         "watchers": data.get("subscribers_count", 0),
@@ -188,12 +213,117 @@ def fetch_repo_metrics(ticker):
         # github lumps issues and prs together in open_issues_count, so the prs come out
         "open_issues": max(0, oi_total - open_prs),
         "pushed_at": data.get("pushed_at"),
-        "description": description,
+        "description": shorten(data.get("description")),
         "created_at": data.get("created_at"),
         "node_id": data.get("node_id"),
         "number": data.get("id"),
         "name": data.get("full_name"),  # differs from the ticker once a repo is renamed
     }
+
+
+def batch_query(tickers):
+    """the graphql query that asks about these repos, as r0, r1 and so on, and its variables."""
+    variables = {}
+    for i, ticker in enumerate(tickers):
+        variables[f"owner{i}"], _, variables[f"name{i}"] = ticker.partition("/")
+    declared = ", ".join(f"${name}: String!" for name in variables)
+    repos = " ".join(f"r{i}: repository(owner: $owner{i}, name: $name{i}) {{ ...metrics }}"
+                     for i in range(len(tickers)))
+    return f"query({declared}) {{ {repos} }} {REPO_FIELDS}", variables
+
+
+def batch_answer(response):
+    """what a graphql response has under r0, r1 and so on, with None for a repo that came back
+    with an error. returns None if the request as a whole failed, which github can also report
+    with a 200."""
+    if response is None or response.status_code != 200:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    data = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(data, dict):
+        return None
+    for error in body.get("errors") or []:
+        repo = (error.get("path") or [None])[0]
+        if repo not in data:
+            return None
+        data[repo] = None
+    return data
+
+
+def batch_metrics(repo, known_id):
+    """a repo in a graphql answer as the dict fetch_repo_metrics() gives, or None if it has to be
+    read on its own: it had an error, it's private, or another repo has the name now. so does one
+    with issues or pull requests turned off, because the single-repo endpoint still counts the
+    ones that were open and a batch doesn't."""
+    if not repo or repo["isPrivate"] or not (repo["hasIssuesEnabled"] and repo["hasPullRequestsEnabled"]):
+        return None
+    m = {
+        "stars": repo["stargazerCount"],
+        "forks": repo["forkCount"],
+        "watchers": repo["watchers"]["totalCount"],
+        "open_prs": repo["pullRequests"]["totalCount"],
+        "open_issues": repo["issues"]["totalCount"],
+        "pushed_at": repo["pushedAt"],
+        "description": shorten(repo["description"]),
+        "created_at": repo["createdAt"],
+        "node_id": repo["id"],
+        "number": repo["databaseId"],
+        "name": repo["nameWithOwner"],
+    }
+    return m if known_id is None or is_same_repo(known_id, m) else None
+
+
+class RepoReader:
+    """reads repos from github for one pass, in batches. what a batch doesn't settle is read one
+    repo at a time, so a listing only comes off the board on the single-repo endpoint's word. so
+    is everything after a batch that failed, and everything without a token, because graphql
+    needs one."""
+
+    def __init__(self):
+        self.batches = bool(GITHUB_TOKEN)
+
+    def read(self, repos):
+        """yields the ticker and the fetch_repo_metrics() result for each of these (ticker, known
+        id or None) pairs, a batch at a time. the ones read on their own come last."""
+        alone = []
+        for start in range(0, len(repos), BATCH_SIZE):
+            batch = repos[start:start + BATCH_SIZE]
+            found = self.read_batch(batch) if self.batches else {}
+            yield from found.items()
+            alone += [ticker for ticker, _ in batch if ticker not in found]
+
+        if alone:
+            logger.info(f"Reading {len(alone)} repositories one at a time.")
+        for ticker in alone:
+            yield ticker, fetch_repo_metrics(ticker)
+            # pause between repos to stay under github's rate limit
+            time.sleep(1)
+
+    def read_batch(self, batch):
+        """the metrics of the repos that one request settles, by ticker."""
+        query, variables = batch_query([ticker for ticker, _ in batch])
+        response = github_request(
+            "POST", GITHUB_GRAPHQL_URL, json={"query": query, "variables": variables}, timeout=15,
+            failed=lambda response: response.status_code == 200 and batch_answer(response) is None)
+        answer = batch_answer(response)
+        if answer is None:
+            self.batches = False
+            reason = "no response" if response is None else f"{response.status_code} {' '.join(response.text.split())[:200]}"
+            logger.error(f"GitHub's batch API failed, so the rest are read one at a time: {reason}")
+            return {}
+
+        read_at = datetime.now(timezone.utc)
+        found = {}
+        for i, (ticker, known_id) in enumerate(batch):
+            m = batch_metrics(answer.get(f"r{i}"), known_id)
+            if m:
+                found[ticker] = {**m, "read_at": read_at}
+        logger.info(f"Read {len(found)} of {len(batch)} repositories in one request "
+                    f"({response.headers.get('X-RateLimit-Remaining')} points left).")
+        return found
 
 
 def created_on(m):
@@ -290,12 +420,12 @@ def fetch_repositories_for_category(category_name: str, query: str) -> list:
     return response.json().get("items", [])
 
 
-def record_price(cursor, ticker, m, priced_at):
+def record_price(cursor, ticker, m):
     """prices a listing and writes the price and its inputs onto it, plus a history point that
     also carries the star count calls are settled against. a listing still on the older formula
     is moved to this one first, with the people holding it. one that isn't new any more moves to
-    "more repos". running it again with the same priced_at doesn't add a second point."""
-    created = created_on(m)
+    "more repos". running it again with the same reading doesn't add a second point."""
+    created, priced_at = created_on(m), m["read_at"]
     switch_listing(cursor, ticker, created=created, now=True)
     stars_day_ago, stars_week_ago = past_counts(cursor, ticker, priced_at, m["stars"], created)
     current_price = price_of(m, stars_day_ago, stars_week_ago)
@@ -337,32 +467,36 @@ def record_price(cursor, ticker, m, priced_at):
 
 def deactivate(cursor, ticker):
     """takes a listing off the board. the row stays, so holders can sell at its last price, and
-    a later pass that finds the repo there again puts it back."""
-    cursor.execute("UPDATE repositories SET is_active = FALSE WHERE ticker = %s", (ticker,))
+    a later pass that finds the repo there again puts it back. updated_at is when it was last
+    looked for."""
+    cursor.execute("UPDATE repositories SET is_active = FALSE, updated_at = now() WHERE ticker = %s", (ticker,))
 
 
 def known_listings(cursor):
-    cursor.execute("SELECT ticker, github_node_id FROM repositories")
+    """every listing's ticker and github id, and whether to read it this pass. an inactive one is
+    looked for once a day, or every pass while it has been gone for less than a day, someone
+    holds it or it has an open call. 22 hours leaves time for a pass that fails or starts late."""
+    cursor.execute(
+        """
+        SELECT ticker, github_node_id,
+               is_active
+               OR updated_at IS NULL OR updated_at < now() - interval '22 hours'
+               OR priced_at > now() - interval '1 day'
+               OR EXISTS (SELECT 1 FROM portfolios p WHERE p.ticker = r.ticker AND p.shares > 0)
+               OR EXISTS (SELECT 1 FROM calls c WHERE c.ticker = r.ticker AND c.status = 'open')
+        FROM repositories r
+        """
+    )
     return cursor.fetchall()
 
 
-def update_known_assets(db) -> tuple:
-    """phase 1: go through every repo we already know about and refresh its price. each repo
+def refresh_listings(db, github, listings, known_ids):
+    """reads these listings from github and prices them, or takes them off the board. each one
     commits on its own, so a run that gets cut off keeps what it already priced. a listing keeps
-    the first github id it gets, and isn't priced from a repo with another one. returns the
-    tickers and github ids phase 2 should skip."""
-    logger.info("Phase 1: Updating known assets.")
-    known_tickers = set()
-    known_ids = set()
-
-    rows = db.run(known_listings)
-    if not rows:
-        logger.info("No known assets found in database.")
-        return known_tickers, known_ids
-
-    for ticker, node_id in rows:
-        known_tickers.add(ticker.lower())
-        m = fetch_repo_metrics(ticker)
+    the first github id it gets, and isn't priced from a repo with another one. `listings` has a
+    github id for each ticker, and the ids phase 2 should skip are added to known_ids."""
+    for ticker, m in github.read(list(listings.items())):
+        node_id = listings[ticker]
         # another repo has the name now. the listed one may be on github under a new name, so its
         # id stays out of known_ids and phase 2 can list it there
         replaced = isinstance(m, dict) and node_id is not None and not is_same_repo(node_id, m)
@@ -380,21 +514,32 @@ def update_known_assets(db) -> tuple:
             elif m is None:
                 logger.error(f"Skipping {ticker} this pass, GitHub couldn't be reached.")
             else:
-                db.run(record_price, ticker, m, datetime.now(timezone.utc))
+                db.run(record_price, ticker, m)
                 logger.info(f"Updated known asset {ticker} (Stars: {m['stars']}).")
         except psycopg2.Error as e:
             # something about this repo's data, so the rest still get priced
             logger.error(f"Database error updating {ticker}: {e}")
-
-        # pause between repos to stay under github's rate limit
-        time.sleep(1)
-
-    logger.info("Phase 1 complete.")
     known_ids.discard(None)
-    return known_tickers, known_ids
 
 
-def save_new_repositories(cursor, category_name, records, promoted, priced_at):
+def update_known_assets(db, github) -> tuple:
+    """phase 1: go through the repos we already know about and refresh their prices. returns the
+    tickers and github ids phase 2 should skip, and the inactive listings that weren't due."""
+    logger.info("Phase 1: Updating known assets.")
+    known_ids = set()
+    due, resting = {}, {}
+    for ticker, node_id, is_due in db.run(known_listings):
+        (due if is_due else resting)[ticker] = node_id
+    known_tickers = {ticker.lower() for ticker in (*due, *resting)}
+    if not known_tickers:
+        logger.info("No known assets found in database.")
+
+    refresh_listings(db, github, due, known_ids)
+    logger.info(f"Phase 1 complete. {len(due)} listings checked, {len(resting)} inactive ones not due.")
+    return known_tickers, known_ids, resting
+
+
+def save_new_repositories(cursor, category_name, records, promoted):
     """phase 2's writes for one category: the listings to promote and the repos to list."""
     # a user-added repo that the search now finds becomes a main listing
     execute_batch(
@@ -410,7 +555,7 @@ def save_new_repositories(cursor, category_name, records, promoted, priced_at):
     for ticker, m in records:
         # there are no readings yet, so both past counts come from the repo's average since it
         # was created
-        created = created_on(m)
+        created, priced_at = created_on(m), m["read_at"]
         stars_day_ago, stars_week_ago = (
             past_stars(days, (priced_at, m["stars"]), created=created) for days in (1, 7))
         current_price = price_of(m, stars_day_ago, stars_week_ago)
@@ -442,33 +587,49 @@ def save_new_repositories(cursor, category_name, records, promoted, priced_at):
             )
 
 
+def full_name(item):
+    """the owner/repo of a search result."""
+    return item.get("full_name") or f"{item.get('owner', {}).get('login', '')}/{item.get('name', '')}"
+
+
 def process_and_upsert_new_repositories(category_name: str, items: list, known_tickers: set,
-                                        known_ids: set, db):
+                                        known_ids: set, resting: dict, db, github):
     """phase 2: lists repos we haven't seen before, priced on the same full metrics as phase
     1. a repo someone added from the app that turns up in a search moves onto the main board,
     and one in "more repos" moves to the search's category."""
-    records = []
+    # an inactive listing that wasn't due is checked after all when a search finds its repo or its
+    # name, because what happens to the search result depends on it
+    names = {full_name(item).lower() for item in items}
+    found = {
+        ticker: node_id for ticker, node_id in resting.items()
+        if ticker.lower() in names or any(
+            is_same_repo(node_id, {"node_id": item.get("node_id"), "number": item.get("id")}) for item in items)
+    }
+    refresh_listings(db, github, found, known_ids)
+    for ticker in found:
+        del resting[ticker]
+
+    new = []
     promoted = []
-
     for item in items:
-        ticker = item.get("full_name") or f"{item.get('owner', {}).get('login', '')}/{item.get('name', '')}"
-
+        ticker = full_name(item)
         # already tracking this one, maybe under an old name. phase 1 already refreshed its price
         if ticker.lower() in known_tickers or item.get("node_id") in known_ids:
             promoted.append((category_name, item.get("node_id"), ticker, MORE_REPOS))
-            continue
+        else:
+            new.append((ticker, None))
 
-        m = fetch_repo_metrics(ticker)
+    records = []
+    for ticker, m in github.read(new):
         if not isinstance(m, dict):
             logger.warning(f"Couldn't read {ticker} from GitHub, skipping it this pass.")
             continue
         records.append((ticker, m))
         known_tickers.add(ticker.lower())  # so it isn't listed twice if it shows up again this run
         known_ids.add(m["node_id"])
-        time.sleep(1)
 
     try:
-        db.run(save_new_repositories, category_name, records, promoted, datetime.now(timezone.utc))
+        db.run(save_new_repositories, category_name, records, promoted)
         logger.info(f"Listed {len(records)} new repositories for {category_name}.")
     except psycopg2.Error as e:
         logger.error(f"Database error during Phase 2 for {category_name}: {e}")
@@ -479,9 +640,10 @@ def run_ingestion_pipeline():
     logger.info("Starting GitHub ingestion pipeline.")
 
     db = Database()
+    github = RepoReader()
     try:
         # phase 1 first so known_tickers is populated before phase 2 checks against it
-        known_tickers, known_ids = update_known_assets(db)
+        known_tickers, known_ids, resting = update_known_assets(db, github)
 
         # now go find new stuff
         logger.info("Phase 2: Scouting for new trending assets.")
@@ -489,9 +651,8 @@ def run_ingestion_pipeline():
             logger.info(f"Scouting category: {category_name}")
             items = fetch_repositories_for_category(category_name, query)
             if items:
-                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids, db)
-            # pause between categories to stay under github's rate limit
-            time.sleep(2)
+                process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids,
+                                                    resting, db, github)
     finally:
         # always close the connection, even if we blew up somewhere above
         db.close()
