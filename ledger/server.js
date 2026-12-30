@@ -1121,7 +1121,7 @@ async function sparklines(db, tickers) {
 app.get('/api/listings/mine', authGate, verifyRead, readLimiter, async (req, res) => {
     try {
         const result = await pool.query(
-            `SELECT r.ticker, r.current_price, r.description, r.category, r.raw_stars
+            `SELECT r.ticker, r.current_price, r.category, r.raw_stars
              FROM user_listings ul JOIN repositories r ON r.ticker = ul.ticker
              WHERE ul.user_id = $1 AND r.source = 'user' AND r.is_active = TRUE
              ORDER BY ul.created_at DESC`,
@@ -1143,7 +1143,7 @@ const discovery = { data: null, at: 0, inflight: null };
 
 async function loadDiscovery() {
     const result = await pool.query(
-        `SELECT ticker, current_price, description, category, raw_stars, priced_at,
+        `SELECT ticker, current_price, category, raw_stars, priced_at,
                 github_node_id, github_name
          FROM repositories WHERE is_active = TRUE AND source = 'worker'
          ORDER BY raw_stars DESC`

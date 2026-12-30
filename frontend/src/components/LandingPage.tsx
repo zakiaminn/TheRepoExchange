@@ -14,6 +14,7 @@ import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { usd, pct, count, countCompact, change, toneClass, tickerParts } from "@/lib/format";
 import { BRAND, HERO, MECHANICS, CLAUSES, NOTICE, CTA, SECTIONS, COLUMNS, AUTH, LANDING, STATE } from "@/lib/copy";
 import { SOURCE_URL } from "@/lib/site";
+import { firstListings, getListings, type ListingsCopy } from "@/lib/listings";
 import type { DiscoveryResponse } from "@/lib/api";
 
 type Listing = {
@@ -51,10 +52,11 @@ function flatten(data: DiscoveryResponse): Listing[] {
 // own nav. it runs in panels alternating dark and light: the market as a field of price
 // lines, an index of what you can do, a panel per feature with a screen recording, then
 // the listings, how it works, the mechanics, the notice and a dark sign-up panel
-export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | null }) {
-  const seeded = initial ? flatten(initial) : [];
-  const [listings, setListings] = useState<Listing[]>(seeded.length > 0 ? seeded : FALLBACK);
-  const [live, setLive] = useState(seeded.length > 0);
+export function LandingPage({ initial = null }: { initial?: ListingsCopy | null }) {
+  const [data, setData] = useState(() => firstListings(initial));
+  const real = useMemo(() => flatten(data ?? {}), [data]);
+  const live = real.length > 0;
+  const listings = live ? real : FALLBACK;
   const [failed, setFailed] = useState(false);
   // the bar floats clear over the dark hero and turns solid once you're past it
   const [overHero, setOverHero] = useState(true);
@@ -64,15 +66,10 @@ export function LandingPage({ initial = null }: { initial?: DiscoveryResponse | 
 
   // discovery is public, so the front page shows the actual market. it stays current while the
   // page is open, so the hero's lines can flash when a price moves
-  usePriceRefresh(async () => {
+  usePriceRefresh(async (maxAge) => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-      if (!res.ok) throw new Error(String(res.status));
-      const flat = flatten((await res.json()) as DiscoveryResponse);
-      if (flat.length > 0) {
-        setListings(flat);
-        setLive(true);
-      }
+      const latest = await getListings(maxAge);
+      if (Object.keys(latest).length > 0) setData(latest);
       return true;
     } catch {
       // the sample listings stay up
