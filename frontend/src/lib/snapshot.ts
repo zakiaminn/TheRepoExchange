@@ -33,7 +33,8 @@ export async function demoOffered(): Promise<boolean> {
 }
 
 // whether the request carries a supabase session cookie. it's only a hint for the first
-// render: the client still checks the session with supabase before showing anything private
+// render: the browser reads the session itself, and the ledger checks its token before it sends
+// anything private
 export async function hasSessionCookie(): Promise<boolean> {
   const store = await cookies();
   return store.getAll().some((c) => c.name.startsWith("sb-") && c.name.includes("-auth-token"));

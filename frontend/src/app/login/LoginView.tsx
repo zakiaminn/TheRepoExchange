@@ -10,7 +10,7 @@ import { GoogleButton, type GoogleCredential } from "@/components/GoogleButton";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { SectionRule, Field, Notice } from "@/components/ui";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
-import { useSessionUser } from "@/lib/useSessionUser";
+import { useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
 import { AUTH, DEMO, ERROR, KEEP, NOTICE, HERO, STATE } from "@/lib/copy";

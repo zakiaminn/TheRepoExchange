@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/utils/supabase/client";
@@ -10,42 +10,54 @@ import { KeepAccount } from "@/components/KeepAccount";
 import { ACCOUNT, AUTH, DEMO, ERROR, NAV, NOTICE } from "@/lib/copy";
 import { demoEnds, isDemo } from "@/lib/demo";
 import { dateTime } from "@/lib/format";
+import { useAccountUser, useSignInRedirect } from "@/lib/session";
+
+// whether a confirmation link failed. /auth/callback sends those here with ?error=confirm
+const linkFailed = () => new URLSearchParams(window.location.search).get("error") === "confirm";
+
+// the settings page. a visitor goes to sign in, and the key starts the page over for each account
+export default function SettingsPage() {
+  const user = useAccountUser();
+  useSignInRedirect(user === null ? `/login?next=%2Fsettings${linkFailed() ? "&error=confirm" : ""}` : null);
+
+  if (!user) {
+    return (
+      <div className="flex-1 pb-20">
+        <main className="mx-auto w-full max-w-4xl px-5 py-10 sm:px-8 sm:py-12">
+          <Skeleton className="h-3 w-24" />
+          <Skeleton className="mt-6 h-9 w-56" />
+          <Skeleton className="mt-3 h-4 w-72 max-w-full" />
+          <div className="panel mt-9 space-y-5 p-6 sm:p-8">
+            <Skeleton className="h-10 w-full" />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-10 w-full" />
+            </div>
+            <Skeleton className="h-10 w-40" />
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  return <Settings key={user.id} user={user} />;
+}
 
 // account settings, which is really just "change your name". email is shown but locked
 // because it's tied to the supabase auth identity, and changing it would need a separate
 // confirm-email flow. a demo account has neither, and gets the way to keep it instead
-export default function SettingsPage() {
-  const [email, setEmail] = useState("");
-  const [firstName, setFirstName] = useState("");
-  const [lastName, setLastName] = useState("");
-  const [created, setCreated] = useState<string | null>(null);
-  const [demo, setDemo] = useState<User | null>(null);
-  const [linkFailed, setLinkFailed] = useState(false);
+function Settings({ user }: { user: User }) {
+  // what's been typed over the saved name
+  const [typed, setTyped] = useState<{ first?: string; last?: string }>({});
+  const firstName: string = typed.first ?? (user.user_metadata?.first_name || "");
+  const lastName: string = typed.last ?? (user.user_metadata?.last_name || "");
+  const email = user.email || "";
+  const demo = isDemo(user);
+  const [failed] = useState(linkFailed);
   const [saving, setSaving] = useState(false);
-  const [initializing, setInitializing] = useState(true);
   const [message, setMessage] = useState<ToastMessage>(null);
 
   const supabase = createClient();
-
-  useEffect(() => {
-    const check = async () => {
-      // /auth/callback sends a failed confirmation link here with ?error=confirm
-      const failed = new URLSearchParams(window.location.search).get("error") === "confirm";
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        window.location.href = `/login?next=%2Fsettings${failed ? "&error=confirm" : ""}`;
-        return;
-      }
-      setDemo(isDemo(user) ? user : null);
-      setLinkFailed(failed);
-      setEmail(user.email || "");
-      setFirstName(user.user_metadata?.first_name || "");
-      setLastName(user.user_metadata?.last_name || "");
-      setCreated(user.created_at || null);
-      setInitializing(false);
-    };
-    check();
-  }, [supabase.auth]);
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,30 +80,10 @@ export default function SettingsPage() {
     }
   };
 
-  if (initializing) {
-    return (
-      <div className="flex-1 pb-20">
-        <main className="mx-auto w-full max-w-4xl px-5 py-10 sm:px-8 sm:py-12">
-          <Skeleton className="h-3 w-24" />
-          <Skeleton className="mt-6 h-9 w-56" />
-          <Skeleton className="mt-3 h-4 w-72 max-w-full" />
-          <div className="panel mt-9 space-y-5 p-6 sm:p-8">
-            <Skeleton className="h-10 w-full" />
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Skeleton className="h-10 w-full" />
-              <Skeleton className="h-10 w-full" />
-            </div>
-            <Skeleton className="h-10 w-40" />
-          </div>
-        </main>
-      </div>
-    );
-  }
-
   // when the account was created, off the auth record, as an ordinary date
-  const joined = created
+  const joined = user.created_at
     ? (() => {
-        const d = new Date(created);
+        const d = new Date(user.created_at);
         return `${d.getDate()} ${d.toLocaleString("en-US", { month: "short" })} ${d.getFullYear()}`;
       })()
     : "-";
@@ -131,7 +123,7 @@ export default function SettingsPage() {
               {demo && (
                 <div className="flex items-baseline justify-between gap-4 border-b border-rule py-3">
                   <dt className="label">{DEMO.lasts}</dt>
-                  <dd className="figure text-[13px] text-ink">{dateTime(demoEnds(demo))}</dd>
+                  <dd className="figure text-[13px] text-ink">{dateTime(demoEnds(user))}</dd>
                 </div>
               )}
               <div className="flex items-baseline justify-between gap-4 py-3">
@@ -144,7 +136,7 @@ export default function SettingsPage() {
           {demo ? (
             <section>
               <SectionRule label={DEMO.keep} className="mb-4" />
-              <KeepAccount user={demo} linkFailed={linkFailed} />
+              <KeepAccount user={user} linkFailed={failed} />
             </section>
           ) : (
             <section>
@@ -156,7 +148,7 @@ export default function SettingsPage() {
                       <input
                         type="text"
                         value={firstName}
-                        onChange={(e) => setFirstName(e.target.value)}
+                        onChange={(e) => setTyped((t) => ({ ...t, first: e.target.value }))}
                         required
                         autoComplete="given-name"
                         className="field"
@@ -166,7 +158,7 @@ export default function SettingsPage() {
                       <input
                         type="text"
                         value={lastName}
-                        onChange={(e) => setLastName(e.target.value)}
+                        onChange={(e) => setTyped((t) => ({ ...t, last: e.target.value }))}
                         required
                         autoComplete="family-name"
                         className="field"

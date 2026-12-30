@@ -376,8 +376,8 @@ async function startLedger() {
     };
 
     return {
-        db, auth, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo, elapse, settle,
-        removeDemos, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
+        base: server.base, db, auth, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo,
+        elapse, settle, removeDemos, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
     };
 }
 
