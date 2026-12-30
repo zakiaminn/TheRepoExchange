@@ -9,12 +9,13 @@ import { Turnstile, TURNSTILE_SITE_KEY } from "@/components/Turnstile";
 import { GoogleButton, type GoogleCredential } from "@/components/GoogleButton";
 import { useDemo, DemoButton, DemoNote } from "@/components/Demo";
 import { SectionRule, Field, Notice } from "@/components/ui";
+import { getListings } from "@/lib/listings";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
 import { useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
 import { AUTH, DEMO, ERROR, KEEP, NOTICE, HERO, STATE } from "@/lib/copy";
-import type { DiscoveryResponse } from "@/lib/api";
 
 type Spec = { ticker: string; mark: number; delta: number | null };
 export type Mode = "signin" | "signup" | "forgot";
@@ -78,13 +79,13 @@ export default function LoginView({
   };
   const supabase = createClient();
 
-  // a few live listings for the left column, from the public discovery feed (no auth)
+  // a few live listings for the left column, from the public discovery feed (no auth). they're
+  // only loaded while the column shows, from tailwind's lg up
   const [spec, setSpec] = useState<Spec[]>([]);
-  usePriceRefresh(async () => {
+  const showsListings = useMediaQuery("(min-width: 64rem)");
+  usePriceRefresh(async (maxAge) => {
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/discovery`);
-      if (!res.ok) return false;
-      const data: DiscoveryResponse = await res.json();
+      const data = await getListings(maxAge);
       // the feed can carry the same repo under two different tickers, so this
       // dedupes on both the repo name and the exact mark
       const seenRepo = new Set<string>();
@@ -114,7 +115,7 @@ export default function LoginView({
       // no listings then. the headline and notice still fill the column
       return false;
     }
-  });
+  }, { on: showsListings });
 
   // maps supabase's raw error messages to the plain notices in copy.ts
   const readable = (raw: string): string => {
