@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import { DemoProvider } from "@/components/Demo";
-import { demoOffered } from "@/lib/snapshot";
+import { KeptPageDemoProvider } from "@/components/Demo";
 import { SITE_NAME, abs } from "@/lib/site";
 
 type Params = { owner: string; repo: string };
@@ -41,6 +40,6 @@ export async function generateMetadata({
   };
 }
 
-export default async function AssetLayout({ children }: { children: React.ReactNode }) {
-  return <DemoProvider offered={await demoOffered()}>{children}</DemoProvider>;
+export default function AssetLayout({ children }: { children: React.ReactNode }) {
+  return <KeptPageDemoProvider>{children}</KeptPageDemoProvider>;
 }
