@@ -7,6 +7,7 @@ import { SectionRule, Panel, Field, Notice, Empty, Skeleton } from "@/components
 import { Toast, ToastMessage } from "@/components/Toast";
 import { usd, count, countCompact, signedUsd, toneClass, tickerParts } from "@/lib/format";
 import { SECTIONS, LABELS, ERROR, CALLS } from "@/lib/copy";
+import { readLedger, useAccountUser, useSignInRedirect } from "@/lib/session";
 import { minTarget, localDate, deadlineMs as endOfDay } from "@/lib/calls";
 
 type CallStatus = "open" | "won" | "lost" | "void";
@@ -67,10 +68,16 @@ const STATUS_TONE: Record<CallStatus, string> = {
   void: "text-ink-3",
 };
 
-// the repo calls page. the form to open a call is up top, and your calls sit below, open
-// ones first with a live countdown
+// the repo calls page. a visitor goes to sign in, and the key starts the page over for each account
 export default function CallsPage() {
-  const [userId, setUserId] = useState<string | null>(null);
+  const user = useAccountUser();
+  useSignInRedirect(user === null ? "/login?next=%2Fcalls" : null);
+  return <Calls key={user?.id} userId={user?.id} />;
+}
+
+// what's on the calls page. the form to open a call is up top, and your calls sit below, open
+// ones first with a live countdown
+function Calls({ userId }: { userId: string | undefined }) {
   const [balance, setBalance] = useState<number | null>(null);
   const [calls, setCalls] = useState<Call[]>([]);
   const [loading, setLoading] = useState(true);
@@ -108,25 +115,10 @@ export default function CallsPage() {
     return () => window.clearTimeout(t);
   }, []);
 
-  useEffect(() => {
-    const check = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) { window.location.href = "/login?next=%2Fcalls"; return; }
-      setUserId(user.id);
-    };
-    check();
-  }, [supabase]);
-
   const loadData = async () => {
-    const { data: { session } } = await supabase.auth.getSession();
-    if (!session) return;
-    const opts = { headers: { Authorization: `Bearer ${session.access_token}` } };
-    const [balanceRes, callsRes] = await Promise.all([
-      fetch(`${API}/api/balance/${userId}`, opts),
-      fetch(`${API}/api/calls`, opts),
-    ]);
-    if (balanceRes.ok) setBalance(Number((await balanceRes.json()).balance));
-    if (callsRes.ok) setCalls((await callsRes.json()).calls || []);
+    const [cash, opened] = await Promise.all([readLedger(`/api/balance/${userId}`), readLedger("/api/calls")]);
+    if (cash?.ok) setBalance(Number(cash.body.balance));
+    if (opened?.ok) setCalls(opened.body.calls || []);
   };
 
   useEffect(() => {
@@ -149,16 +141,12 @@ export default function CallsPage() {
       if (!TICKER_RE.test(t)) { setQuote(null); setQuoteError(null); setCheckingRepo(false); return; }
       setCheckingRepo(true);
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session) return;
         const [owner, name] = t.split("/");
-        const res = await fetch(`${API}/api/calls/quote/${owner}/${name}`, {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        });
-        const data = await res.json();
-        if (!res.ok) { setQuote(null); setQuoteError(data.error ?? ERROR.unexpected); return; }
-        setQuote(data);
-        setQuoteError(data.eligible ? null : data.reason);
+        const answer = await readLedger(`/api/calls/quote/${owner}/${name}`);
+        if (!answer) return;
+        if (!answer.ok) { setQuote(null); setQuoteError(answer.body.error ?? ERROR.unexpected); return; }
+        setQuote(answer.body);
+        setQuoteError(answer.body.eligible ? null : answer.body.reason);
       } catch {
         setQuote(null);
         setQuoteError(ERROR.ledgerRefused);
@@ -167,7 +155,7 @@ export default function CallsPage() {
       }
     }, 300);
     return () => window.clearTimeout(id);
-  }, [repo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [repo]);
 
   const currentStars = quote?.currentStars ?? null;
   const floor =

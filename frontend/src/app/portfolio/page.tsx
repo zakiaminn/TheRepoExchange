@@ -2,11 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { createClient } from "@/utils/supabase/client";
+import type { User } from "@supabase/supabase-js";
 import { SectionRule, Panel, Empty, Skeleton, SkeletonBoard, Delta, Notice } from "@/components/ui";
 import { ListingMorph } from "@/components/ListingMorph";
 import { usd, signedUsd, count, change, toneClass, tickerParts, plural } from "@/lib/format";
 import { isDemo } from "@/lib/demo";
+import { readLedger, useAccountUser, useSignInRedirect } from "@/lib/session";
 import { SECTIONS, COLUMNS, LABELS, PORTFOLIO, STATE, ERROR, DEMO } from "@/lib/copy";
 import type { AccountResponse } from "@/lib/api";
 
@@ -26,44 +27,32 @@ function ProfitRow({ label, note, value, percent }: { label: string; note: strin
   );
 }
 
-// the portfolio page, laid out like a brokerage statement: what the account is worth and what
-// that's made of, where its gain or loss since it opened came from, then every position row by
-// row. the totals come added up from the ledger
+// the portfolio page. a visitor goes to sign in, and the key starts the page over for each account
 export default function PortfolioPage() {
-  const [userId, setUserId] = useState<string | null>(null);
-  const [demo, setDemo] = useState(false);
+  const user = useAccountUser();
+  useSignInRedirect(user === null ? "/login?next=%2Fportfolio" : null);
+  return <Portfolio key={user?.id} user={user} />;
+}
+
+// what's on the portfolio page, laid out like a brokerage statement: what the account is worth and
+// what that's made of, where its gain or loss since it opened came from, then every position row
+// by row. the totals come added up from the ledger
+function Portfolio({ user }: { user: User | null | undefined }) {
+  const userId = user?.id;
+  const demo = isDemo(user);
   const [account, setAccount] = useState<AccountResponse | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-
-  const supabase = createClient();
-
-  useEffect(() => {
-    const check = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) {
-        window.location.href = "/login?next=%2Fportfolio";
-        return;
-      }
-      setDemo(isDemo(user));
-      setUserId(user.id);
-    };
-    check();
-  }, [supabase]);
 
   useEffect(() => {
     if (!userId) return;
 
     const load = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!session) { window.location.href = "/login?next=%2Fportfolio"; return; }
-        const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/account`, {
-          headers: { Authorization: `Bearer ${session.access_token}` },
-        });
-        const data = await res.json();
-        if (res.ok) setAccount(data);
-        else setFailure(data.error ?? PORTFOLIO.failed);
+        const answer = await readLedger("/api/account");
+        if (!answer) return;
+        if (answer.ok) setAccount(answer.body);
+        else setFailure(answer.body.error ?? PORTFOLIO.failed);
       } catch {
         setFailure(ERROR.ledgerRefused);
       } finally {
@@ -72,7 +61,7 @@ export default function PortfolioPage() {
     };
 
     load();
-  }, [userId, supabase.auth]);
+  }, [userId]);
 
   if (loading) {
     return (
