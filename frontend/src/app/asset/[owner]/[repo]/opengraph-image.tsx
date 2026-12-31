@@ -1,5 +1,7 @@
 import { ImageResponse } from "next/og";
 import { OG, OG_SIZE, OG_CONTENT_TYPE, Lockup, Footer, ogFonts } from "@/lib/og";
+import { isRepoName } from "@/lib/site";
+import { isListed } from "@/lib/snapshot";
 
 export const alt = "Listing on The Repo Exchange";
 export const size = OG_SIZE;
@@ -8,24 +10,38 @@ export const contentType = OG_CONTENT_TYPE;
 // width the repo name has to fit in: the card minus its side padding
 const NAME_WIDTH = 1200 - 88 * 2;
 
-// github's own naming rules: owners are up to 39 letters, digits and hyphens, repos up to
-// 100 letters, digits, dots, hyphens and underscores
-const OWNER_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
-const REPO_RE = /^[a-zA-Z0-9._-]{1,100}$/;
+// the cards this server has drawn. one listing's card can be asked for at any number of addresses,
+// since the query can be anything
+const drawn = new Map<string, ArrayBuffer>();
 
-// the per-listing share card, with just the owner and repo from the route params. no
-// price, since that would mean a network call from a cached image
+// the per-listing share card. a listing's card is kept by vercel until the next deploy, and a repo
+// that isn't listed gets a 404 that nobody keeps, since it can be listed later. when the ledger
+// can't say whether it's listed, the card is drawn and not kept
 export default async function Image({
   params,
 }: {
   params: Promise<{ owner: string; repo: string }>;
 }) {
   const { owner, repo } = await params;
-  // a name github couldn't have gets a 404 instead of a card
-  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === "." || repo === "..") {
-    return new Response("Not found", { status: 404 });
+  const listed = isRepoName(owner, repo) && (await isListed(owner, repo));
+  if (listed === false) {
+    return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
+  // every spelling of a name shares one card
+  const [o, r] = [owner.toLowerCase(), repo.toLowerCase()];
+  const png = drawn.get(`${o}/${r}`) ?? (await (await draw(o, r)).arrayBuffer());
+  if (listed) drawn.set(`${o}/${r}`, png);
+  return new Response(png, {
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": listed ? "public, max-age=0, s-maxage=31536000" : "no-store",
+    },
+  });
+}
+
+// just the owner and repo. no price, since the card is kept for longer than one lasts
+async function draw(owner: string, repo: string): Promise<ImageResponse> {
   // shrinks long names to fit one line instead of clipping them. 0.58em is a safe
   // average advance for bricolage semibold in mixed case
   const nameSize = Math.round(Math.min(120, NAME_WIDTH / (repo.length * 0.58)));
