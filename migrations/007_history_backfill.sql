@@ -1,5 +1,5 @@
 -- the per-listing price change at each formula switch, which older prices and entry prices
--- were scaled by (see data-engine/backfill.py). ratio = new_price / old_price.
+-- were scaled by. ratio = new_price / old_price.
 -- safe to run more than once.
 
 CREATE TABLE IF NOT EXISTS price_adjustments (

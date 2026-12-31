@@ -24,13 +24,13 @@ ALTER TABLE portfolios ALTER COLUMN average_price TYPE numeric;
 ALTER TABLE transactions ADD COLUMN IF NOT EXISTS cost numeric;
 
 -- replays every holding's trades to fill in `cost` on earlier sales and to undo the rounding in
--- average_price. shares held when PRICING-2 came in had their average scaled (see
--- data-engine/backfill.py), so from there on the average is a * scale + b, where a is the average
--- before it and b comes from later buys. price_adjustments has the scale for shares bought since
--- 27 august, when the formula before that came in. for older ones it's worked out from the
--- average on record, and the cost stays null when the holding has been sold out and bought
--- again. later switches (see data-engine/switch_pricing.py) scaled every share held by the exact
--- ratio of the two prices. a holding that doesn't match its trades is left alone
+-- average_price. shares held when PRICING-2 came in had their average scaled too, so from there on
+-- the average is a * scale + b, where a is the average before it and b comes from later buys.
+-- price_adjustments has the scale for shares bought since 27 august, when the formula before that
+-- came in. for older ones it's worked out from the average on record, and the cost stays null when
+-- the holding has been sold out and bought again. later switches (see
+-- data-engine/switch_pricing.py) scaled every share held by the exact ratio of the two prices. a
+-- holding that doesn't match its trades is left alone
 DO $$
 DECLARE
     holding record;

@@ -78,12 +78,10 @@ const money = (n) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigi
 // the pricing formula is in ./pricing.js. the ledger only prices a repo itself when someone
 // adds one to their own listings, and it uses the same inputs the worker does
 const { computePrice, pastStars, PRICING_VERSION } = require('./pricing');
-// the formula before it, and prices from the one before that, which data-engine/backfill.py
-// scaled to PRICING-2
+// the formula before it, and prices from the one before that, scaled to PRICING-2 when it came in
 const PREVIOUS_VERSION = 'PRICING-2';
 const ADJUSTED_VERSION = 'PRICING-2-adjusted';
-// when the oldest prices a chart can draw were recorded: the backfill in data-engine/backfill.py
-// adjusted none from before this (FORMULA_SWITCH there)
+// when the oldest prices a chart can draw were recorded: none from before this were scaled
 const CHART_START = '2026-08-27T16:00:00Z';
 const calls = require('./calls');
 const limits = require('./limits');
