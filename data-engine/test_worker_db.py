@@ -22,7 +22,7 @@ import psycopg2
 from psycopg2.extensions import make_dsn
 
 from github_stub import Response, batch_answer, pulls_answer
-from local_postgres import local_server, test_database
+from local_postgres import local_server, test_database, worker_login
 
 # set before the import, so the worker can't pick up a database or a token from .env
 os.environ["DATABASE_URL"] = ""
@@ -631,7 +631,7 @@ def test_certificate():
 
     def connect(name=Pooler.NAME, trusted=roots, **settings):
         """what the worker gets from the pooler at `name`: an answer, or the reason it didn't connect."""
-        worker.DATABASE_URL = make_dsn(**{**connection, "host": name, "hostaddr": "127.0.0.1", "port": pooler.port,
+        worker.DATABASE_URL = make_dsn(**{**login, "host": name, "hostaddr": "127.0.0.1", "port": pooler.port,
                                           **settings})
         worker.SUPABASE_CA, pooler.startups = trusted, 0
         try:
@@ -653,7 +653,7 @@ def test_certificate():
         check("without the root certificates nothing connects", connect(trusted=Path(folder) / "none"),
               ("root certificate file", 0))
 
-    worker.DATABASE_URL, worker.SUPABASE_CA = make_dsn(**connection), roots
+    worker.DATABASE_URL, worker.SUPABASE_CA = make_dsn(**login), roots
     with worker.get_db_connection() as conn, conn.cursor() as cursor:
         cursor.execute("SELECT 'connected'")
         check("a database on this computer works without tls", cursor.fetchone()[0], "connected")
@@ -664,7 +664,8 @@ server = local_server()
 proxy = Proxy((server["hostaddr"], int(server["port"])))
 with test_database(server) as (connection, query):
     # without ssl, so the proxy can read what the worker sends
-    worker.DATABASE_URL = make_dsn(**{**connection, "hostaddr": "127.0.0.1", "port": proxy.port,
+    login = worker_login(server, connection)
+    worker.DATABASE_URL = make_dsn(**{**login, "hostaddr": "127.0.0.1", "port": proxy.port,
                                       "sslmode": "disable", "gssencmode": "disable"})
     for token in ("stubbed", None):
         worker.GITHUB_TOKEN = token
