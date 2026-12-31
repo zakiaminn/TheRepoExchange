@@ -260,7 +260,7 @@ export const ERROR = {
   registered: "An account already exists for this email.",
   rateLimit: "Too many attempts. Try again shortly.",
   emailSend: "The email couldn't be sent. Try again in a few minutes.",
-  password: "Password must be at least six characters.",
+  password: "Password must be at least eight characters.",
   unexpected: "Request failed.",
   authCode: "The sign-in code didn't load. Check your connection and try again.",
   signOut: "The sign-out code didn't load, so you're still signed in. Check your connection and try again.",
@@ -309,6 +309,7 @@ export const AUTH = {
   toReturn: "Already have an account?",
   email: "Email address",
   password: "Password",
+  passwordHint: "eight characters minimum",
   firstName: "First name",
   lastName: "Last name",
   // password recovery

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { Wordmark } from "@/components/Logo";
 import { SectionRule, Field, Pending, Notice } from "@/components/ui";
 import { AUTH, ERROR, KEEP } from "@/lib/copy";
-import { getAuth, getSession } from "@/lib/session";
+import { MIN_PASSWORD, getAuth, getSession } from "@/lib/session";
 
 // the "set a new password" step. you land here from the reset email link: supabase ->
 // /auth/callback (verifies the link, sets a recovery session) -> here. so by the time
@@ -38,6 +38,10 @@ export default function ResetPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (password.length < MIN_PASSWORD) {
+      setMessage({ text: ERROR.password, type: "error" });
+      return;
+    }
     if (password !== confirm) {
       setMessage({ text: AUTH.mismatch, type: "error" });
       return;
@@ -88,7 +92,7 @@ export default function ResetPage() {
           </Notice>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
-            <Field label={AUTH.newPassword} hint="six characters minimum">
+            <Field label={AUTH.newPassword} hint={AUTH.passwordHint}>
               <input
                 type="password"
                 value={password}

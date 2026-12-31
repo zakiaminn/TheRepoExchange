@@ -5,6 +5,9 @@ import type { Session, User } from "@supabase/supabase-js";
 // a token this close to running out gets renewed before it's used. supabase's client does the same
 const RENEW_MS = 90 * 1000;
 
+// the fewest characters a new password can have. supabase has a setting of its own for this
+export const MIN_PASSWORD = 8;
+
 // every cookie that supabase's client has saved
 function sessionCookies(): Map<string, string> {
   const pairs = document.cookie.split("; ").map((c): [string, string] => {
