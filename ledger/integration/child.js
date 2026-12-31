@@ -2,13 +2,11 @@
 
 const net = require('net');
 
-// sends its requests for github's api to the harness's stand-in, and gives up on any request that
-// takes longer than PATIENCE
+// sends its requests for github's api to the harness's stand-in
 const { fetch } = globalThis;
-const { GITHUB_STAND_IN, PATIENCE } = process.env;
 globalThis.fetch = (url, init) => fetch(
-    typeof url === 'string' ? url.replace(/^https:\/\/api\.github\.com/, GITHUB_STAND_IN) : url,
-    PATIENCE ? { ...init, signal: AbortSignal.timeout(Number(PATIENCE)) } : init
+    typeof url === 'string' ? url.replace(/^https:\/\/api\.github\.com/, process.env.GITHUB_STAND_IN) : url,
+    init
 );
 
 // tells the harness which port it got. it only listens on 127.0.0.1. on every address, the system can
