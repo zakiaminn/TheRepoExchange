@@ -930,7 +930,8 @@ async function readingsBefore(db, ticker) {
 
 // price history for the chart on the asset page, plus the numbers behind the current price.
 // public and read-only. the chart draws one point per day, so this sends the last price of each
-// day, found with one index lookup per day. prices from before a formula change are scaled by the
+// day, found with one index lookup per day. after 90 days it's the only one that's kept (see
+// data-engine/thin_history.sql). prices from before a formula change are scaled by the
 // listing's own price change at it. `scaled` on a point is how many of the changes in
 // `adjustments`, newest first, it was scaled by
 app.get('/api/history/:owner/:repo', publicLimiter, async (req, res) => {
