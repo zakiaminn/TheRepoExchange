@@ -10,6 +10,7 @@ import psycopg2
 from psycopg2.extras import execute_batch
 from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from pricing import compute_price, past_stars, PRICING_VERSION
 from readings import past_counts
 from switch_pricing import switch_listing
@@ -53,6 +54,9 @@ MAX_DB_ATTEMPTS = 7
 
 # the pricing formula is in pricing.py. this module only fetches the raw metrics and
 # hands them to compute_price
+
+# deletes a listing's older prices, except the last one of each day
+THIN_LISTING = Path(__file__).with_name("thin_history.sql").read_text()
 
 # keeps the connection to github open between requests
 session = requests.Session()
@@ -640,8 +644,29 @@ def process_and_upsert_new_repositories(category_name: str, items: list, known_t
         logger.error(f"Database error during Phase 2 for {category_name}: {e}")
 
 
+def all_tickers(cursor):
+    cursor.execute("SELECT ticker FROM repositories ORDER BY ticker")
+    return [ticker for ticker, in cursor.fetchall()]
+
+
+def thin_listing(cursor, ticker):
+    """thins one listing's older prices and returns how many went. it gives up if it has to wait."""
+    cursor.execute("SET LOCAL lock_timeout = '2s'; SET LOCAL statement_timeout = '10s'")
+    cursor.execute(THIN_LISTING, {"ticker": ticker})
+    return cursor.rowcount
+
+
+def thin_history(db, now):
+    """deletes the prices from more than 90 days ago, except the last one of each day. every hour of
+    the day has its own share of the listings, so a pass has little to do and each listing gets its
+    turn once a day. each one commits on its own, and what a pass doesn't get to waits a day."""
+    tickers = db.run(all_tickers)[now.hour::24]
+    deleted = sum(db.run(thin_listing, ticker) for ticker in tickers)
+    logger.info(f"Thinned the older prices of {len(tickers)} listings. {deleted} deleted.")
+
+
 def run_ingestion_pipeline():
-    """kicks off the whole pipeline: refresh known repos, then scout for new ones."""
+    """kicks off the whole pipeline: refresh known repos, scout for new ones, then thin old prices."""
     logger.info("Starting GitHub ingestion pipeline.")
 
     db = Database()
@@ -658,6 +683,12 @@ def run_ingestion_pipeline():
             if items:
                 process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids,
                                                     resting, db, github)
+
+        try:
+            thin_history(db, datetime.now(timezone.utc))
+        except (psycopg2.Error, DatabaseUnavailable) as e:
+            # every price is in already, so the pass still counts
+            logger.error(f"Thinning the older prices stopped early: {e}")
     finally:
         # always close the connection, even if we blew up somewhere above
         db.close()

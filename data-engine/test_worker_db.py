@@ -1,7 +1,7 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
 connection drops partway, when a listing's name passes to another repo, when a batch fails, and
-when an inactive listing's repo comes back. the worker connects through a small proxy that can cut
-it off at a chosen moment. github is stubbed. plain python, exits non-zero on failure.
+when an inactive listing's repo comes back, and that thinning older prices can't get in the way. the
+worker connects through a small proxy that can cut it off at a chosen moment. github is stubbed. plain python, exits non-zero on failure.
 local_postgres.py sets up the database.
 """
 
@@ -13,6 +13,7 @@ import threading
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
+import psycopg2
 from psycopg2.extensions import make_dsn
 
 from github_stub import Response, batch_answer, pulls_answer
@@ -449,6 +450,114 @@ def test_inactive():
     check("the one that isn't in it isn't read", "o/quiet" in looked_for(github), False)
 
 
+def add_old_prices(where="TRUE"):
+    """gives listings a price for every hour of the day 95 days ago, and ten from today."""
+    query(f"""INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+              SELECT ticker, 1, 1, 'PRICING-3', at FROM repositories, (
+                  SELECT now()::date - 95 + h * interval '1 hour' AS at FROM generate_series(0, 23) AS h
+                  UNION ALL SELECT now() - h * interval '1 minute' FROM generate_series(1, 10) AS h) times
+              WHERE {where}""")
+
+
+def old_prices():
+    """how many prices from 95 days ago each listing has."""
+    return dict(query("SELECT ticker, count(*) FROM price_history WHERE created_at < now() - interval '90 days' GROUP BY 1"))
+
+
+def thin_all():
+    """a day of thinning, without the rest of the passes."""
+    db = worker.Database()
+    for hour in range(24):
+        worker.thin_history(db, datetime(2027, 1, 1, hour, tzinfo=timezone.utc))
+    db.close()
+
+
+def test_thinning():
+    names = [f"o/{i:02}" for i in range(50)]
+
+    def one_pass(before_it=lambda: None):
+        """the error that ended a pass, whether it priced every listing, and which ones it thinned."""
+        list_repos(*((name, f"R_{name}") for name in names))
+        add_old_prices()
+        before_it()
+        hours = [datetime.now(timezone.utc).hour]
+        error, _ = run_pass(GitHub(*(repo(name, f"R_{name}") for name in names)))
+        hours.append(datetime.now(timezone.utc).hour)
+        thinned = [name for name, count in sorted(old_prices().items()) if count == 1]
+        its_share = thinned in [names[hour::24] for hour in hours]
+        return error, {price for price, _ in prices().values()} == {"4.50"}, "its share" if its_share else thinned
+
+    check("a pass thins its share of the listings", one_pass(), (None, True, "its share"))
+    thin_all()
+    check("and in a day every listing gets its turn", old_prices(), {name: 1 for name in names})
+
+    check("a listing that was thinned unheard isn't a problem",
+          one_pass(lambda: proxy.cut_at(b"DELETE FROM price_history", after=True)), (None, True, "its share"))
+    check("a pass that loses the database when it starts to thin keeps its prices",
+          one_pass(lambda: proxy.cut_at(b"DELETE FROM price_history", down=True)), (None, True, []))
+    proxy.down = False
+    statement, worker.THIN_LISTING = worker.THIN_LISTING, "SELECT 1 / 0"
+    check("so does one where thinning fails for another reason", one_pass(), (None, True, []))
+    worker.THIN_LISTING = statement
+
+
+def test_thinning_locks():
+    list_repos(("o/a", "R_o/a"))
+    add_old_prices()
+    other = psycopg2.connect(**connection)
+    with other.cursor() as cursor:
+        # a demo account's removal locks the prices of the listings it takes down
+        cursor.execute("DELETE FROM price_history WHERE created_at < now()::date - 95 + interval '5.5 hours'")
+        started = datetime.now()
+        thin_all()
+        waited = datetime.now() - started
+        check("prices that something else has locked are passed over, without a wait",
+              (old_prices(), waited < timedelta(seconds=1.5)), ({"o/a": 7}, True))
+        other.rollback()
+        thin_all()
+        check("and go the next time", old_prices(), {"o/a": 1})
+
+        list_repos(("o/a", "R_o/a"))
+        add_old_prices()
+        worker.thin_listing(cursor, "o/a")
+        error, waited = run_pass(GitHub(repo("o/a", "R_o/a")))
+        check("a pass doesn't wait for thinning that isn't done", (error, waited, prices()["o/a"][0]), (None, 0, "4.50"))
+        thin_all()
+        other.commit()
+        check("and two at once leave the last price of the day", old_prices(), {"o/a": 1})
+    other.close()
+
+
+def test_thinned_listing_comes_back():
+    """a listing that's still on the older formula when it's back after months is moved by the star
+    counts from then."""
+    user = "00000000-0000-0000-0000-000000000002"
+    query("INSERT INTO auth.users (id) VALUES (%s)", (user,))
+
+    def back(thin):
+        list_repos(("o/back", "R_back"))
+        query("TRUNCATE portfolios, price_adjustments")
+        query("INSERT INTO portfolios (user_id, ticker, shares, average_price) VALUES (%s, 'o/back', 3, 20)", (user,))
+        # about 20 stars an hour for 20 days, up to 95 days ago
+        query("""UPDATE repositories SET is_active = FALSE, updated_at = now() - interval '2 days', current_price = 25,
+                        raw_stars = 20000, pricing_version = 'PRICING-2', repo_created_at = now() - interval '300 days',
+                        priced_at = now()::date - 95 + interval '13.5 hours'""")
+        query("""INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+                 SELECT ticker, 25, 20000 - h * 20 - mod(h, 5) * 40, 'PRICING-2', priced_at - h * interval '1 hour'
+                 FROM repositories, generate_series(0, 480) AS h""")
+        if thin:
+            thin_all()
+        rows = query("SELECT count(*) FROM price_history")[0][0]
+        run_pass(GitHub(repo("o/back", "R_back", stars=20500, days_old=300)))
+        return rows, query("""SELECT r.current_price, r.stars_day_ago, r.stars_week_ago, p.average_price, a.new_price, a.ratio
+                              FROM repositories r JOIN portfolios p USING (ticker) JOIN price_adjustments a USING (ticker)""")
+
+    (every_row, expected), (fewer_rows, got) = back(thin=False), back(thin=True)
+    check("a thinned listing that comes back gets the same price, and so does its holder", (len(got), got), (1, expected))
+    # the last 8 days are still hourly, and there's one from each of the 12 days before
+    check("with more than half of its prices gone", (every_row, fewer_rows), (481, 8 * 24 + 1 + 12))
+
+
 def test_database_down():
     worker.GITHUB_TOKEN = None
     github = four_repos(during={"o/b": lambda: proxy.cut_at(b"UPDATE", down=True)})
@@ -485,6 +594,9 @@ with test_database(server) as (connection, query):
     test_batches()
     test_failed_batch()
     test_inactive()
+    test_thinning()
+    test_thinning_locks()
+    test_thinned_listing_comes_back()
     test_database_down()
 
 if failures:
