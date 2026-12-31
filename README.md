@@ -101,7 +101,7 @@ Calls are open on the main listings, for repos with at least 1,000 stars, a day 
 
 A call is judged on the first star count recorded after the deadline. If the repo has gone private or been deleted, it's judged on the last count on record, so hiding a repo can't turn a losing call into a refund. That only happens once the worker has priced at least half of the main listings in six separate hours since the deadline, so an outage can't settle a call on an old number.
 
-The hourly job that settles calls claims rows with `SKIP LOCKED`, so overlapping runs split the work instead of paying twice. Each call settles in its own savepoint, so one bad row can't hold up the rest. The rules are in [ledger/calls.js](ledger/calls.js).
+The hourly job that settles calls claims rows with `SKIP LOCKED`, so overlapping runs split the work instead of paying twice. All the results are written together. If that fails, each call is written on its own, so one bad row can't hold up the rest. The rules are in [ledger/calls.js](ledger/calls.js).
 
 ## Engineering notes
 

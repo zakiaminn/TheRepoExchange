@@ -725,29 +725,129 @@ function secretMatches(given, expected) {
     return crypto.timingSafeEqual(a, b);
 }
 
-// how many separate hours since a deadline the worker priced the main listings in. an hour
-// counts once at least half of the active ones have a star reading from it, so a pass that
-// stopped early doesn't
-async function pricedHoursSince(db, deadline) {
-    const res = await db.query(
-        `SELECT count(*)::int AS hours FROM (
-            SELECT date_trunc('hour', ph.created_at)
-            FROM price_history ph JOIN repositories r ON r.ticker = ph.ticker
-            WHERE r.source = 'worker' AND ph.stars IS NOT NULL AND ph.created_at >= $1
-            GROUP BY 1
-            HAVING count(DISTINCT ph.ticker) * 2 >=
-                (SELECT count(*) FROM repositories WHERE source = 'worker' AND is_active)
-         ) priced`,
-        [deadline]
+// claims up to 500 open calls past their deadline, oldest first, along with what each one is
+// judged on: the first star count at or after its deadline (null while there's none) and the last
+// one on record. calls that another run has claimed are passed over
+async function claimDueCalls(client) {
+    const res = await client.query(
+        `WITH due AS MATERIALIZED (
+            SELECT id, user_id, ticker, direction, target_stars, stake, deadline
+            FROM calls
+            WHERE status = 'open' AND deadline <= now()
+            ORDER BY deadline
+            LIMIT 500
+            FOR UPDATE SKIP LOCKED
+         )
+         SELECT due.*, after.stars AS stars_after, COALESCE(last.stars, r.raw_stars) AS last_stars
+         FROM due
+         LEFT JOIN LATERAL (
+            SELECT stars FROM price_history
+            WHERE ticker = due.ticker AND stars IS NOT NULL AND created_at >= due.deadline
+            ORDER BY created_at LIMIT 1
+         ) AS after ON TRUE
+         LEFT JOIN LATERAL (
+            SELECT stars FROM price_history
+            WHERE ticker = due.ticker AND stars IS NOT NULL
+            ORDER BY created_at DESC LIMIT 1
+         ) AS last ON TRUE
+         LEFT JOIN repositories r ON r.ticker = due.ticker
+         ORDER BY due.deadline`
     );
-    return res.rows[0].hours;
+    return res.rows;
+}
+
+// how many separate hours since each call's deadline the worker priced the main listings in, by
+// call id. an hour counts once at least half of the active ones have a star reading from it, so a
+// pass that stopped early doesn't. only the part of the hour after the deadline counts, so for
+// each hour this finds the latest deadline that still has half of them after it. `due` has the
+// oldest deadline first
+async function pricedHoursSince(db, due) {
+    if (due.length === 0) return new Map();
+    const res = await db.query(
+        `WITH latest AS (
+            SELECT date_trunc('hour', ph.created_at) AS hour, max(ph.created_at) AS at
+            FROM price_history ph JOIN repositories r ON r.ticker = ph.ticker
+            WHERE r.source = 'worker' AND ph.stars IS NOT NULL AND ph.created_at >= $2
+            GROUP BY 1, ph.ticker
+         ), ranked AS (
+            SELECT at, row_number() OVER (PARTITION BY hour ORDER BY at DESC) AS place FROM latest
+         ), priced AS MATERIALIZED (
+            SELECT at AS until FROM ranked
+            WHERE place = (SELECT GREATEST(1, (count(*) + 1) / 2) FROM repositories WHERE source = 'worker' AND is_active)
+         )
+         SELECT c.id, (SELECT count(*)::int FROM priced WHERE until >= c.deadline) AS hours
+         FROM calls c WHERE c.id = ANY($1)`,
+        [due.map((call) => call.id), due[0].deadline]
+    );
+    return new Map(res.rows.map((row) => [row.id, row.hours]));
+}
+
+// writes the results in trx.results and pays them out, all inside the database. the accounts to
+// pay are locked first, in the order of their ids like everywhere that locks several, and each
+// gets the sum of its payouts in one update. a second update of the same account would also lock
+// its row in auth.users, which an account's removal holds while it waits for the calls.
+// if anything fails, or an account stays locked for four seconds, all of that is undone and the
+// calls are written one at a time, each in a block that's undone alone. this part never waits for
+// a lock, so it can't deadlock either. the first error goes in trx.undone and each call's in trx.failed
+const WRITE_RESULTS = `DO $$
+DECLARE
+    result record;
+    failed jsonb := '{}';
+BEGIN
+    BEGIN
+        SET LOCAL lock_timeout = '4s';
+        PERFORM 1 FROM users WHERE id IN (
+            SELECT user_id FROM jsonb_to_recordset(current_setting('trx.results')::jsonb) AS r (user_id uuid, payout numeric)
+            WHERE payout > 0
+        ) ORDER BY id FOR NO KEY UPDATE;
+
+        WITH settled AS (
+            UPDATE calls SET status = r.status, payout = r.payout, resolved_at = now(), resolved_stars = r.stars
+            FROM jsonb_to_recordset(current_setting('trx.results')::jsonb) AS r (id uuid, status text, payout numeric, stars bigint)
+            WHERE calls.id = r.id AND calls.status = 'open'
+            RETURNING calls.user_id, calls.payout
+        )
+        UPDATE users SET cash_balance = cash_balance + paid.total
+        FROM (SELECT user_id, sum(payout) AS total FROM settled WHERE payout > 0 GROUP BY user_id) paid
+        WHERE users.id = paid.user_id;
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM set_config('trx.undone', SQLERRM, true);
+        FOR result IN
+            SELECT * FROM jsonb_to_recordset(current_setting('trx.results')::jsonb)
+                AS r (id uuid, user_id uuid, status text, payout numeric, stars bigint)
+        LOOP
+            BEGIN
+                UPDATE calls SET status = result.status, payout = result.payout, resolved_at = now(), resolved_stars = result.stars
+                WHERE id = result.id AND status = 'open';
+                IF FOUND AND result.payout > 0 THEN
+                    PERFORM 1 FROM auth.users WHERE id = result.user_id FOR KEY SHARE NOWAIT;
+                    PERFORM 1 FROM users WHERE id = result.user_id FOR NO KEY UPDATE NOWAIT;
+                    UPDATE users SET cash_balance = cash_balance + result.payout WHERE id = result.user_id;
+                END IF;
+            EXCEPTION WHEN OTHERS THEN
+                failed := failed || jsonb_build_object(result.id, SQLERRM);
+            END;
+        END LOOP;
+    END;
+    PERFORM set_config('trx.failed', failed::text, true);
+END $$`;
+
+// records what each call was settled as and credits the payouts, inside the caller's transaction.
+// returns the error of each call that couldn't be written, by id
+async function writeResults(client, results) {
+    if (results.length === 0) return {};
+    await client.query("SELECT set_config('trx.results', $1, true)", [JSON.stringify(results)]);
+    await client.query(WRITE_RESULTS);
+    const res = await client.query("SELECT current_setting('trx.failed')::jsonb AS failed, current_setting('trx.undone', true) AS undone");
+    const { failed, undone } = res.rows[0];
+    if (undone) console.warn(`[Ledger] Settled ${results.length} calls one at a time: ${undone}`);
+    return failed;
 }
 
 // settles open calls past their deadline. each call is judged on the first star reading at
 // or after its deadline (see resolveStars in ./calls.js). a scheduler calls it, not a user,
-// so it's behind a shared secret instead of user auth. SKIP LOCKED lets overlapping runs
-// split the work instead of paying out twice, and each call runs inside its own savepoint so
-// one bad row can't block everyone else's settlement
+// so it's behind a shared secret instead of user auth. however many calls are due, it sends the
+// same few queries
 app.post('/api/calls/settle', settleLimiter, async (req, res) => {
     if (!secretMatches(req.get('x-cron-secret'), process.env.CRON_SECRET)) {
         return res.status(401).json({ error: "Unauthorized." });
@@ -755,67 +855,43 @@ app.post('/api/calls/settle', settleLimiter, async (req, res) => {
 
     try {
         const tally = await runInTransaction(async (client) => {
-            const due = await client.query(
-                `SELECT id, user_id, ticker, direction, target_stars, stake, deadline
-                 FROM calls
-                 WHERE status = 'open' AND deadline <= now()
-                 ORDER BY deadline
-                 LIMIT 500
-                 FOR UPDATE SKIP LOCKED`
-            );
+            const due = await claimDueCalls(client);
+            const pricedHours = await pricedHoursSince(client, due.filter((call) => call.stars_after === null));
 
             const counts = { won: 0, lost: 0, void: 0, waiting: 0, failed: 0 };
-            for (const row of due.rows) {
-                await client.query('SAVEPOINT settle_call');
-                try {
-                    const after = await client.query(
-                        `SELECT stars FROM price_history
-                         WHERE ticker = $1 AND stars IS NOT NULL AND created_at >= $2
-                         ORDER BY created_at ASC LIMIT 1`,
-                        [row.ticker, row.deadline]
-                    );
-                    const last = await client.query(
-                        `SELECT COALESCE(
-                            (SELECT stars FROM price_history WHERE ticker = $1 AND stars IS NOT NULL
-                             ORDER BY created_at DESC LIMIT 1),
-                            (SELECT raw_stars FROM repositories WHERE ticker = $1)
-                         ) AS stars`,
-                        [row.ticker]
-                    );
-                    const resolved = calls.resolveStars({
-                        readingAfter: after.rows[0] || null,
-                        pricedHours: after.rows[0] ? 0 : await pricedHoursSince(client, row.deadline),
-                        lastKnownStars: last.rows[0].stars,
-                    });
+            const fail = (id, message) => {
+                console.error(`[Ledger Error] Settling call ${id} failed: ${message}`);
+                counts.failed++;
+            };
 
+            const results = [];
+            for (const call of due) {
+                try {
+                    const resolved = calls.resolveStars({
+                        readingAfter: call.stars_after === null ? null : { stars: call.stars_after },
+                        pricedHours: pricedHours.get(call.id) ?? 0,
+                        lastKnownStars: call.last_stars,
+                    });
                     if (resolved === 'wait') {
                         counts.waiting++;
-                        await client.query('RELEASE SAVEPOINT settle_call');
                         continue;
                     }
-
                     const decision = resolved === 'void'
-                        ? calls.voidRefund({ stake: row.stake })
+                        ? calls.voidRefund({ stake: call.stake })
                         : calls.settle({
-                            targetStars: row.target_stars, stake: row.stake,
-                            resolvedStars: resolved.stars, direction: row.direction,
+                            targetStars: call.target_stars, stake: call.stake,
+                            resolvedStars: resolved.stars, direction: call.direction,
                         });
-
-                    const updated = await client.query(
-                        `UPDATE calls SET status = $1, payout = $2, resolved_at = now(), resolved_stars = $3
-                         WHERE id = $4 AND status = 'open'`,
-                        [decision.status, decision.payout, resolved === 'void' ? null : resolved.stars, row.id]
-                    );
-                    if (updated.rowCount === 1 && decision.payout > 0) {
-                        await client.query('UPDATE users SET cash_balance = cash_balance + $1 WHERE id = $2', [decision.payout, row.user_id]);
-                    }
-                    await client.query('RELEASE SAVEPOINT settle_call');
-                    counts[decision.status]++;
+                    results.push({ id: call.id, user_id: call.user_id, stars: resolved.stars ?? null, ...decision });
                 } catch (error) {
-                    await client.query('ROLLBACK TO SAVEPOINT settle_call');
-                    console.error(`[Ledger Error] Settling call ${row.id} failed: ${error.message}`);
-                    counts.failed++;
+                    fail(call.id, error.message);
                 }
+            }
+
+            const errors = await writeResults(client, results);
+            for (const { id, status } of results) {
+                if (id in errors) fail(id, errors[id]);
+                else counts[status]++;
             }
             return counts;
         });

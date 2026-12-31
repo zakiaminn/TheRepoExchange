@@ -140,7 +140,9 @@ async function startGitHub(repos) {
 }
 
 // stands between the ledger and postgres. `sent` is everything the ledger has sent, sql included,
-// and `tried` counts its connections. cut() closes them and refuses new ones until restore()
+// and `tried` counts its connections. cut() closes them and refuses new ones until restore().
+// cutAt() only closes the one that sends `text` next, before postgres gets it, or once postgres has
+// answered if `answered` is true
 async function startProxy({ host, port }) {
     const open = new Set();
     const proxy = { sent: '', tried: 0, down: false };
@@ -148,7 +150,14 @@ async function startProxy({ host, port }) {
         proxy.tried += 1;
         if (proxy.down) return ledger.destroy();
         const postgres = net.connect(port, host);
-        ledger.on('data', (data) => { proxy.sent += data.toString('latin1'); });
+        ledger.on('data', (data) => {
+            const text = data.toString('latin1');
+            proxy.sent += text;
+            if (!proxy.cutting || !text.includes(proxy.cutting.text)) return;
+            if (proxy.cutting.answered) postgres.unpipe(ledger).once('data', () => ledger.destroy()).resume();
+            else postgres.destroy();
+            proxy.cutting = null;
+        });
         ledger.pipe(postgres).pipe(ledger);
         for (const [socket, other] of [[ledger, postgres], [postgres, ledger]]) {
             open.add(socket);
@@ -163,6 +172,7 @@ async function startProxy({ host, port }) {
         for (const socket of open) socket.destroy();
     };
     proxy.restore = () => { proxy.down = false; };
+    proxy.cutAt = (text, { answered }) => { proxy.cutting = { text, answered }; };
     return proxy;
 }
 
@@ -354,17 +364,20 @@ async function startLedger({ proxied = false } = {}) {
         return (await request('GET', '/api/discovery')).body;
     }
 
-    // waits until `count` of the ledger's queries are waiting on a lock
+    // waits until `count` of the ledger's queries are waiting on a lock. a busy computer can take
+    // seconds to get there, and after ten the ledger gives up on the first of them
     async function waiting(count) {
-        for (let i = 0; i < 100; i++) {
+        const until = Date.now() + 8000;
+        for (;;) {
             const res = await db.query(
                 `SELECT count(*)::int AS n FROM pg_stat_activity
                  WHERE datname = current_database() AND wait_event_type = 'Lock'`
             );
-            if (res.rows[0].n >= count) return;
+            const { n } = res.rows[0];
+            if (n >= count) return;
+            if (Date.now() > until) throw new Error(`Expected ${count} queries waiting on a lock, and there are ${n}.`);
             await sleep(20);
         }
-        throw new Error(`Expected ${count} queries waiting on a lock.`);
     }
 
     // closes the ledger's connections from the database's side and waits until they're gone.
