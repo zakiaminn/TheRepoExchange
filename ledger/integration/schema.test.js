@@ -78,6 +78,44 @@ test('the browser roles can read calls and nothing else', async () => {
     assert.deepStrictEqual(grants, [{ table_name: 'calls', grantee: 'authenticated', privilege_type: 'SELECT' }]);
 });
 
+test("the browser roles can't run a function or use a sequence, including ones added later", async () => {
+    // a new function or sequence would show up here with the rights it starts with
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('CREATE FUNCTION public.added_later() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$');
+        await client.query('CREATE SEQUENCE public.numbers_added_later');
+        const { rows: functions } = await client.query(`SELECT proname, role FROM pg_proc,
+            unnest(ARRAY['anon', 'authenticated']) AS role
+            WHERE pronamespace = 'public'::regnamespace AND has_function_privilege(role, oid, 'EXECUTE')`);
+        const { rows: sequences } = await client.query(`SELECT relname, role FROM pg_class,
+            unnest(ARRAY['anon', 'authenticated']) AS role
+            WHERE relnamespace = 'public'::regnamespace AND relkind = 'S'
+              AND has_sequence_privilege(role, oid, 'USAGE, SELECT, UPDATE')`);
+        assert.deepStrictEqual([functions, sequences], [[], []]);
+    } finally {
+        await client.query('ROLLBACK');
+        client.release();
+    }
+});
+
+test("signing up opens an account when the role that adds the user can't run the trigger's function", async () => {
+    const id = randomUUID();
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('GRANT INSERT ON auth.users TO authenticated');
+        await client.query('SET LOCAL ROLE authenticated');
+        await client.query('INSERT INTO auth.users (id) VALUES ($1)', [id]);
+        await client.query('RESET ROLE');
+        const { rows: opened } = await client.query('SELECT cash_balance FROM users WHERE id = $1', [id]);
+        assert.deepStrictEqual(opened, [{ cash_balance: '100000.00' }]);
+    } finally {
+        await client.query('ROLLBACK');
+        client.release();
+    }
+});
+
 test('a signed-in user reading calls directly only sees their own', async () => {
     const [mine, theirs] = [randomUUID(), randomUUID()];
     for (const id of [mine, theirs]) {
