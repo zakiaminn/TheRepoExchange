@@ -47,6 +47,15 @@ async function fillBoard() {
     await ledger.passTime(5000);
 }
 
+// first, while the ledger has no listings to fall back on
+test("a cache doesn't keep an error", async () => {
+    ledger.proxy.cut();
+    try {
+        const { status, headers } = await ask(BOARD);
+        assert.deepStrictEqual([status, headers['cache-control']], [500, undefined]);
+    } finally { ledger.proxy.restore(); }
+});
+
 test('the listings are sent gzipped to whoever takes it, and as they are to anyone else', async () => {
     await fillBoard();
     const plain = await ask(BOARD);
@@ -130,6 +139,7 @@ test('one address gets the listings 300 times an hour, and the others are not af
     const refused = await ask(BOARD, { 'cf-connecting-ip': '10.1.0.1' });
     const wait = Number(refused.headers['retry-after']);
     assert.ok(wait > 0 && wait <= 3600, `${wait} seconds`);
+    assert.strictEqual(refused.headers['cache-control'], undefined);
 
     await ledger.passTime(HOUR / 2);
     assert.strictEqual(await answered(BOARD, '10.1.0.1', 5), 0);

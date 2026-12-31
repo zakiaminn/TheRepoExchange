@@ -70,7 +70,7 @@ test('the answer is json with the same headers whether or not it was kept', asyn
         const { headers } = await board();
         assert.strictEqual(headers.get('x-cache'), cache);
         assert.strictEqual(headers.get('content-type'), 'application/json; charset=utf-8');
-        assert.strictEqual(headers.get('cache-control'), 'public, max-age=5');
+        assert.strictEqual(headers.get('cache-control'), 'public, max-age=5, s-maxage=30');
     }
 });
 

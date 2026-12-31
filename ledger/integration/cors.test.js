@@ -31,7 +31,24 @@ test('no other site is let in, and nothing is remembered for it', async () => {
         assert.strictEqual(headers.get(ALLOWED), null, origin);
         assert.strictEqual(headers.get('access-control-max-age'), null, origin);
 
-        const read = await ledger.request('GET', '/api/discovery', { headers: { origin } });
-        assert.strictEqual(read.headers.get(ALLOWED), null, origin);
+        for (const route of ['/api/demo', '/api/history/owner/repo', '/api/account', '/api/discovery/more']) {
+            const read = await ledger.request('GET', route, { headers: { origin } });
+            assert.strictEqual(read.headers.get(ALLOWED), null, `${route} from ${origin}`);
+        }
     }
+});
+
+test('the listings come with the same headers whichever site asks, or none', async () => {
+    await ledger.addRepo('owner/repo');
+    await ledger.discovery();
+    const ask = async (headers) => {
+        const res = await fetch(`${ledger.base}/api/discovery`, { headers });
+        return Object.fromEntries([ALLOWED, 'access-control-allow-credentials', 'vary', 'cache-control', 'etag']
+            .map((name) => [name, res.headers.get(name)]));
+    };
+    const alone = await ask({});
+    assert.strictEqual(alone[ALLOWED], '*');
+    assert.strictEqual(alone['access-control-allow-credentials'], null);
+    assert.strictEqual(alone.vary, 'Accept-Encoding');
+    for (const origin of [SITE, 'https://example.test', 'null']) assert.deepStrictEqual(await ask({ origin }), alone, origin);
 });
