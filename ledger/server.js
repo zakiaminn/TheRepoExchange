@@ -112,6 +112,8 @@ function userKey(req) {
     return req.user ? `user:${req.user.id}` : clientKey(req);
 }
 
+const HOUR_MS = 60 * 60 * 1000;
+
 // a limit per minute unless `options` says otherwise
 function limiter(limit, message, keyGenerator = clientKey, options = {}) {
     return rateLimit({
@@ -169,13 +171,17 @@ const authGate = limiter(300, "Too many requests. Wait a minute and try again.")
 // writes that lock rows get a much stricter limit than reads
 const tradeLimiter = limiter(30, "Too many orders in a minute. Wait a moment and try again.", userKey);
 const readLimiter = limiter(240, "Too many requests. Wait a moment and try again.", userKey);
-const publicLimiter = limiter(120, "Too many requests. Wait a moment and try again.");
+// for the chart, which is asked for once per page view, and whether there are demo accounts
+const publicLimiter = [
+    limiter(120, "Too many requests. Wait a moment and try again."),
+    limiter(600, "Too many requests from your network in an hour. Try again later.", clientKey, { windowMs: HOUR_MS }),
+];
 const settleLimiter = limiter(10, "Too many settlement requests.");
 const cleanupLimiter = limiter(10, "Too many clean-up requests.");
 // anyone can open another demo account, so what they add is limited per ip on top. the worker
 // prices every repo that's added, every hour
 const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account isn't limited this way.", clientKey, {
-    windowMs: 24 * 60 * 60 * 1000,
+    windowMs: 24 * HOUR_MS,
     skip: (req) => !req.user.is_anonymous,
 });
 
@@ -1313,8 +1319,11 @@ function currentDiscovery() {
 }
 
 // the pages with prices on them ask for this every five minutes, when someone comes back to the
-// tab, and when an order ticket opens on the listings page
-const discoveryLimiter = limiter(240, "Too many requests. Wait a moment and try again.");
+// tab, and when an order ticket opens on the listings page. a tab that stays open makes about 12
+// requests an hour
+const discoveryLimiter = limiter(300, "Too many requests from your network in an hour. Try again later.", clientKey, {
+    windowMs: HOUR_MS,
+});
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=5');
     // x-cache header is handy for debugging in devtools. a request that already has this board,

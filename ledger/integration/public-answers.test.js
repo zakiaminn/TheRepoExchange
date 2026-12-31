@@ -1,4 +1,5 @@
-// the answers anyone can ask for: how they're compressed, and when a 304 is enough
+// the answers anyone can ask for: how they're compressed, when a 304 is enough, and how many one
+// address gets
 
 const assert = require('assert');
 const http = require('http');
@@ -8,6 +9,8 @@ const { test, useLedger } = require('./harness');
 
 const ledger = useLedger({ proxied: true });
 
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 const BOARD = '/api/discovery';
 const DECODE = { gzip: zlib.gunzipSync, br: zlib.brotliDecompressSync };
 
@@ -26,6 +29,17 @@ async function ask(route, headers = {}) {
     return { status: res.statusCode, headers: res.headers, encoding, bytes, json: text && JSON.parse(text) };
 }
 const varies = (res) => res.headers.vary.split(', ').includes('Accept-Encoding');
+
+// how many requests out of `count` one address gets an answer to
+async function answered(route, address, count) {
+    let answers = 0;
+    for (let i = 0; i < count; i++) {
+        const { status, json } = await ask(route, { 'cf-connecting-ip': address });
+        if (status === 200) answers += 1;
+        else assert.deepStrictEqual([status, typeof json.error], [429, 'string']);
+    }
+    return answers;
+}
 
 // enough listings that the board is over a kilobyte
 async function fillBoard() {
@@ -106,4 +120,34 @@ test('a chart is compressed too, and an answer under a kilobyte is not', async (
 
     const small = await ask('/api/demo', { 'accept-encoding': 'gzip' });
     assert.deepStrictEqual([small.encoding, small.json], [undefined, { available: true }]);
+});
+
+test('one address gets the listings 300 times an hour, and the others are not affected', async () => {
+    await fillBoard();
+    assert.strictEqual(await answered(BOARD, '10.1.0.1', 310), 300);
+    assert.strictEqual(await answered(BOARD, '10.1.0.2', 5), 5);
+
+    const refused = await ask(BOARD, { 'cf-connecting-ip': '10.1.0.1' });
+    const wait = Number(refused.headers['retry-after']);
+    assert.ok(wait > 0 && wait <= 3600, `${wait} seconds`);
+
+    await ledger.passTime(HOUR / 2);
+    assert.strictEqual(await answered(BOARD, '10.1.0.1', 5), 0);
+    await ledger.passTime(HOUR / 2);
+    assert.strictEqual(await answered(BOARD, '10.1.0.1', 5), 5);
+});
+
+test('charts and the demo check share 120 requests a minute and 600 an hour', async () => {
+    const address = '10.1.0.3';
+    for (let minute = 0; minute < 5; minute++) {
+        assert.strictEqual(await answered('/api/demo', address, 125), 120);
+        await ledger.passTime(MINUTE);
+    }
+    assert.strictEqual(await answered('/api/demo', address, 5), 0);
+    assert.strictEqual((await ask('/api/history/owner/repo', { 'cf-connecting-ip': address })).status, 429);
+    // the listings have their own count
+    assert.strictEqual(await answered(BOARD, address, 5), 5);
+
+    await ledger.passTime(HOUR);
+    assert.strictEqual(await answered('/api/demo', address, 5), 5);
 });
