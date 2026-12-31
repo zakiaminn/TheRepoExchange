@@ -1,5 +1,5 @@
 -- the parts of a supabase project that the migrations use, for a plain postgres: the browser
--- roles, the auth schema, and supabase's default of granting new tables to those roles.
+-- roles, the auth schema, and supabase's default of granting everything new to those roles.
 -- safe to run more than once.
 
 -- roles belong to the whole server, so test files running side by side can race to create them
@@ -24,3 +24,5 @@ $$;
 
 GRANT USAGE ON SCHEMA public, auth TO anon, authenticated;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
