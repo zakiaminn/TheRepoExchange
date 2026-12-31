@@ -321,7 +321,7 @@ python3 data-engine/test_switch_db.py
 
 To use another Postgres (14 or later), set `TEST_DATABASE_URL`. The tests stop if it isn't on your own machine.
 
-GitHub runs all of these on every push and pull request, along with the frontend's type check, lint and build ([tests.yml](.github/workflows/tests.yml)).
+GitHub runs all of these on every pull request, and on `main` after a merge, along with the frontend's type check, lint and build ([tests.yml](.github/workflows/tests.yml)).
 
 ## License
 

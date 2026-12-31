@@ -3,8 +3,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { pct, toneClass } from "@/lib/format";
 
-// the shared ui building blocks: section rules, panels, stats, fields, notices and
-// loading states
+// the shared ui building blocks: section rules, panels, fields, notices and loading
+// states
 
 const cx = (...parts: Array<string | false | null | undefined>) =>
   parts.filter(Boolean).join(" ");
@@ -44,38 +44,6 @@ export function Panel({
   return (
     <div className={cx("panel", tint && "panel-2", className)}>
       {children}
-    </div>
-  );
-}
-
-// label on top, number underneath, with an optional line below
-export function Stat({
-  label,
-  value,
-  sub,
-  size = "md",
-  align = "left",
-  className,
-}: {
-  label: string;
-  value: ReactNode;
-  sub?: ReactNode;
-  size?: "sm" | "md" | "lg" | "xl";
-  align?: "left" | "right";
-  className?: string;
-}) {
-  const sizes = {
-    sm: "text-base",
-    md: "text-xl",
-    lg: "text-3xl",
-    xl: "text-5xl sm:text-6xl",
-  } as const;
-
-  return (
-    <div className={cx(align === "right" && "text-right", className)}>
-      <div className="label mb-1.5">{label}</div>
-      <div className={cx("figure text-ink leading-none", sizes[size])}>{value}</div>
-      {sub ? <div className="mt-1.5 text-xs">{sub}</div> : null}
     </div>
   );
 }

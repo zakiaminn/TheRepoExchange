@@ -9,10 +9,8 @@ import { JUST_ADDED_DAYS, LIMIT_DAYS, LIMIT_PER_STAR, SMALL_REPO_LIMIT, SMALL_RE
 export const times = (percent: number) => growthMultiplier(percent).toFixed(2);
 
 export const BRAND = {
-  ticker: "TRX",
   name: "The Repo Exchange",
   full: "TRX · The Repo Exchange",
-  tagline: "A market in open source.",
 } as const;
 
 export const HERO = {
@@ -170,10 +168,8 @@ export const SECTIONS = {
   market: "Market",
   listings: "Listings",
   mechanics: "Mechanics",
-  clauses: "How it works",
   positions: "Positions",
   holdings: "Holdings",
-  account: "Account",
   history: "Price history",
   ticket: "Order ticket",
   summary: "Summary",
@@ -220,10 +216,7 @@ export const CALLS = {
   open: "Open call",
   opening: "Opening",
   resolvesIn: "Resolves in",
-  resolved: "Resolved",
   reached: "Reached",
-  needs: "To reach",
-  payout: "Payout",
   empty: "No calls yet.",
   status: { open: "Open", won: "Won", lost: "Lost", void: "Void" },
   noticeLabel: "How calls settle",
@@ -247,21 +240,13 @@ export const COLUMNS = {
   value: "Value",
   weight: "Weight",
   pnl: "P/L",
-  action: "",
 } as const;
 
 // loading, empty and error states
 
 export const STATE = {
-  session: "Loading",
   quotes: "Loading prices",
-  history: "Loading price history",
-  verifying: "Checking listing",
-  portfolio: "Loading positions",
-
   noPositions: "No positions yet.",
-  noListings: "No listings returned.",
-  noHistory: "No price history for this listing yet.",
   noSuggestions: "No matching listings.",
 } as const;
 
@@ -269,9 +254,6 @@ export const ERROR = {
   ledger: "Ledger unreachable. Retrying.",
   ledgerRefused: "Couldn't reach the ledger.",
   engine: "Data engine unavailable.",
-  notListed: (ticker: string) =>
-    `${ticker} isn't listed. The repository is private, renamed, or doesn't exist.`,
-  suspended: "Trading suspended.",
   auth: "Authentication failed.",
   credentials: "Email or password not recognised.",
   unconfirmed: "Email not confirmed. Check your inbox, then sign in.",
@@ -312,7 +294,6 @@ export const ORDER = {
 export const AUTH = {
   signIn: "Sign in",
   signUp: "Open account",
-  signOut: "Sign out",
   applyKicker: "New account",
   applyTitle: "Open an account",
   applyBody: "You start with $100,000 of simulated capital. There is nothing to deposit.",
@@ -410,7 +391,6 @@ export const ACCOUNT = {
   save: "Save changes",
   saving: "Saving",
   saved: "Saved.",
-  emailLocked: "Used to sign in",
   details: "Details",
   name: "Name",
   joined: "Joined",
@@ -419,13 +399,11 @@ export const ACCOUNT = {
 } as const;
 
 export const NAV = {
-  board: "Market",
   positions: "Positions",
   calls: "Calls",
   account: "Account",
   search: "Listing or owner/repo",
   back: "All listings",
-  theme: "Toggle theme",
   menu: "Menu",
 } as const;
 
@@ -443,10 +421,6 @@ export const LABELS = {
   limitLeft: "Limit left",
   estimated: "Estimated cost",
   proceeds: "Estimated proceeds",
-  total: "Total",
-  session: "Session",
-  open: "Open",
-  live: "Live",
   high: "Period high",
   low: "Period low",
   range: "Range",

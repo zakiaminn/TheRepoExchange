@@ -1,9 +1,10 @@
 name: TRX Tests
 
-# runs every check on each push and pull request, one job per part of the app
+# runs every check on each pull request, and on main after a merge, one job per part of the app
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:

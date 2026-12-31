@@ -30,15 +30,15 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 NEW_REPO_DAYS = 30
 NEW_REPOS = "New repos"
 MORE_REPOS = "More repos"
-thirty_days_ago = (datetime.now() - timedelta(days=NEW_REPO_DAYS)).strftime('%Y-%m-%d')
 
 # these are literally just github search queries. each key becomes a category on the
-# board, and a new key shows up as a new category with no other code changes
+# board, and a new key shows up as a new category with no other code changes. {new_since} is
+# filled in by search_query
 CATEGORIES = {
     "Machine learning": "topic:machine-learning stars:>10000",
     "Rust and C++": "language:rust language:c++ stars:>20000",
     "TypeScript and JavaScript": "language:typescript language:javascript stars:>30000",
-    NEW_REPOS: f"created:>{thirty_days_ago} stars:>500"
+    NEW_REPOS: "created:>{new_since} stars:>500"
 }
 
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
@@ -399,6 +399,11 @@ class Database:
             self.conn = None
 
 
+def search_query(query, now):
+    """a category's query, with the day repos have to be created after to count as new at `now`."""
+    return query.replace("{new_since}", (now - timedelta(days=NEW_REPO_DAYS)).strftime('%Y-%m-%d'))
+
+
 def fetch_repositories_for_category(category_name: str, query: str) -> list:
     """grab the top 10 repos from github for whatever category we're looking at."""
     if not GITHUB_TOKEN:
@@ -649,7 +654,7 @@ def run_ingestion_pipeline():
         logger.info("Phase 2: Scouting for new trending assets.")
         for category_name, query in CATEGORIES.items():
             logger.info(f"Scouting category: {category_name}")
-            items = fetch_repositories_for_category(category_name, query)
+            items = fetch_repositories_for_category(category_name, search_query(query, datetime.now(timezone.utc)))
             if items:
                 process_and_upsert_new_repositories(category_name, items, known_tickers, known_ids,
                                                     resting, db, github)

@@ -5,7 +5,7 @@ services:
     plan: free
     region: oregon
     rootDir: ledger
-    buildCommand: npm install
+    buildCommand: npm ci
     startCommand: npm start
     healthCheckPath: /
     envVars:
