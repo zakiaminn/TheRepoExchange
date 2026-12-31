@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { KeptPageDemoProvider } from "@/components/Demo";
-import { SITE_NAME, abs } from "@/lib/site";
+import { SITE_NAME, abs, isRepoName } from "@/lib/site";
 
 type Params = { owner: string; repo: string };
 
@@ -46,6 +47,16 @@ export function generateStaticParams(): Params[] {
   return [];
 }
 
-export default function AssetLayout({ children }: { children: React.ReactNode }) {
+// a name github couldn't have gets a 404. any other gets its page, since a repo that isn't listed
+// can be added from there
+export default async function AssetLayout({
+  children,
+  params,
+}: {
+  children: React.ReactNode;
+  params: Promise<Params>;
+}) {
+  const { owner, repo } = await params;
+  if (!isRepoName(owner, repo)) notFound();
   return <KeptPageDemoProvider>{children}</KeptPageDemoProvider>;
 }
