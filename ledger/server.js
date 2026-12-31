@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const express = require('express');
 const cors = require('cors');
 const { Pool } = require('pg');
-const { createClient } = require('@supabase/supabase-js');
+const { createClient, isAuthSessionMissingError } = require('@supabase/supabase-js');
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit');
 
 // custom error class so we can throw stuff with a specific http status code attached
@@ -217,23 +217,31 @@ function bearerToken(req) {
 const SIGNED_OUT = "You're signed out. Sign in again to continue.";
 const SESSION_EXPIRED = "Your session expired. Sign in again to continue.";
 
+// whether an error from supabase's client means the token was refused. supabase does that with a
+// 400, 401 or 403 and a code of its own, and the client has a separate error for a session that has
+// ended. any other error, like a lost connection or a rate limit, says nothing about the token
+const isRefusal = (error) =>
+    isAuthSessionMissingError(error) || ([400, 401, 403].includes(error.status) && Boolean(error.code));
+
 // middleware that asks supabase whose token it is and puts the user on req. a session that was
 // signed out or an account that was deleted is refused right away, so every route that writes or
-// deletes something runs through this
+// deletes something runs through this. nothing gets through if supabase can't say
 const verifyAuth = async (req, res, next) => {
     const token = bearerToken(req);
     if (token === null) return res.status(401).json({ error: SIGNED_OUT });
 
     try {
         const { data, error } = await supabase.auth.getUser(token);
-        if (error || !data.user) {
-            console.warn(`[Auth] Token validation failed: ${error ? error.message : "No user found"}`);
+        if (error && isRefusal(error)) {
+            console.warn(`[Auth] Supabase refused a token: ${error.message}`);
             return res.status(401).json({ error: SESSION_EXPIRED });
         }
+        if (error) throw error;
+        if (!data.user?.id) throw new Error("no user in the answer");
         req.user = data.user;
         next();
     } catch (error) {
-        console.error(`[Auth] Supabase unreachable: ${error.message}`);
+        console.error(`[Auth] Supabase couldn't check a token: ${error.message} (status ${error.status || 'unknown'})`);
         res.status(503).json({ error: "Sign-in check failed. Try again in a moment." });
     }
 };
