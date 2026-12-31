@@ -101,6 +101,14 @@ check("a repo created 29 days ago is new", worker.is_new(ago(29)), True)
 check("a repo created 31 days ago isn't", worker.is_new(ago(31)), False)
 check("a repo with no creation date isn't", worker.is_new(None), False)
 
+new_repos = worker.CATEGORIES[worker.NEW_REPOS]
+check("the search for new repos goes back 30 days",
+      worker.search_query(new_repos, datetime(2026, 12, 31, 0, 30, tzinfo=timezone.utc)), "created:>2026-12-01 stars:>500")
+check("and moves on with the date, however long the worker has run",
+      worker.search_query(new_repos, datetime(2027, 1, 10, tzinfo=timezone.utc)), "created:>2026-12-11 stars:>500")
+check("the other searches have no date in them",
+      [q for name, q in worker.CATEGORIES.items() if name != worker.NEW_REPOS and worker.search_query(q, datetime.now(timezone.utc)) != q], [])
+
 
 
 def without_time(m):
