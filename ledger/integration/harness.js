@@ -88,11 +88,12 @@ async function migrate(db, pick = () => true) {
 // answers for supabase's auth api: the public key its tokens are signed with, whose token one is,
 // from the database like supabase does, and its public settings from `settings`. `asked` counts
 // the times it was asked about a token and `settingsAsked` the times for its settings, which are an
-// error while `settings.down` is true. nobody can read the key while `published` is false
+// error while `settings.down` is true. nobody can read the key while `published` is false, and
+// `answer` replaces what it says about a token. cut() refuses every connection until restore()
 async function startAuth(settings, db) {
     const key = makeKey();
     const signedOut = new Set();
-    const auth = { key, asked: 0, settingsAsked: 0, published: true };
+    const auth = { key, asked: 0, settingsAsked: 0, published: true, answer: null };
 
     const server = auth.server = http.createServer(async (req, res) => {
         const send = (status, body) => {
@@ -109,6 +110,7 @@ async function startAuth(settings, db) {
         if (req.url !== '/auth/v1/user') return send(404, {});
 
         auth.asked += 1;
+        if (auth.answer) return auth.answer(res);
         const claims = readToken((req.headers.authorization || '').replace('Bearer ', ''), key);
         const user = claims && claims.aud === 'authenticated' && !signedOut.has(claims.sub)
             && (await db.query('SELECT id, email, is_anonymous, created_at FROM auth.users WHERE id = $1', [claims.sub])).rows[0];
@@ -117,12 +119,19 @@ async function startAuth(settings, db) {
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
 
-    auth.issuer = `http://127.0.0.1:${server.address().port}/auth/v1`;
+    const { port } = server.address();
+    auth.issuer = `http://127.0.0.1:${port}/auth/v1`;
     // a token for a user. `changes` replaces its claims, and `options` how it's signed
     auth.tokenFor = (user, changes, { key: signer = key, ...options } = {}) =>
         signToken(claimsFor(user, auth.issuer, changes), signer, options);
     // ends a user's sessions, like signing out does. their tokens stay the same
     auth.signOut = (user) => signedOut.add(user.id);
+    auth.cut = async () => {
+        server.close();
+        server.closeAllConnections();
+        await once(server, 'close');
+    };
+    auth.restore = () => once(server.listen(port, '127.0.0.1'), 'listening');
     return auth;
 }
 
@@ -177,8 +186,9 @@ async function startProxy({ host, port }) {
 }
 
 // starts server.js on a port the system picks, and waits until child.js says which. it runs from this folder and with its own
-// environment, so it never reads ledger/.env
-async function startServer(databaseUrl, authPort, githubPort) {
+// environment, so it never reads ledger/.env. `patience` is how many ms it waits for an answer to
+// its own requests, and without it that's node's five minutes
+async function startServer(databaseUrl, authPort, githubPort, patience) {
     const child = spawn(process.execPath, ['--require', path.join(__dirname, 'child.js'), path.join(__dirname, '..', 'server.js')], {
         cwd: __dirname,
         env: {
@@ -189,6 +199,7 @@ async function startServer(databaseUrl, authPort, githubPort) {
             SUPABASE_ANON_KEY: 'test-anon-key',
             CRON_SECRET,
             GITHUB_STAND_IN: `http://127.0.0.1:${githubPort}`,
+            ...(patience && { PATIENCE: String(patience) }),
         },
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
@@ -203,8 +214,9 @@ async function startServer(databaseUrl, authPort, githubPort) {
 }
 
 // starts a database, the two stubs and the ledger, and returns the helpers the tests use. the
-// ledger reaches the database through startProxy() if `proxied` is true, and directly if not
-async function startLedger({ proxied = false } = {}) {
+// ledger reaches the database through startProxy() if `proxied` is true, and directly if not.
+// `patience` is for startServer()
+async function startLedger({ proxied = false, patience } = {}) {
     const database = await createDatabase();
     const { db } = database;
     const settings = { external: { anonymous_users: true }, disable_signup: false };
@@ -234,7 +246,7 @@ async function startLedger({ proxied = false } = {}) {
             proxy = await startProxy(localServer(database.url));
             databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
         }
-        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port);
+        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port, patience);
     } catch (error) {
         await stop();
         throw error;
