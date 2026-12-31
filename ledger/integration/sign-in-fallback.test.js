@@ -26,6 +26,17 @@ test('without the public key, reads ask supabase', async () => {
     assert.strictEqual((await balance(user.token)).status, 401, 'signed out');
 });
 
+test("without the public key, a read fails when supabase can't check the token either", async () => {
+    ledger.auth.published = false;
+    const user = await ledger.signUp({ cash: 25 });
+    ledger.auth.answer = (res) => { res.statusCode = 503; res.end('{}'); };
+    const res = await balance(user.token);
+    assert.strictEqual(res.status, 503);
+    assert.deepStrictEqual(res.body, { error: 'Sign-in check failed. Try again in a moment.' });
+    ledger.auth.answer = null;
+    assert.deepStrictEqual((await balance(user.token)).body, { balance: 25 });
+});
+
 test('once the key can be read again, reads stop asking supabase', async () => {
     ledger.auth.published = true;
     const user = await ledger.signUp({ cash: 25 });
