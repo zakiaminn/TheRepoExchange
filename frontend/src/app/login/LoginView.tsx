@@ -11,7 +11,7 @@ import { SectionRule, Field, Notice } from "@/components/ui";
 import { getListings } from "@/lib/listings";
 import { useMediaQuery } from "@/lib/useMediaQuery";
 import { usePriceRefresh } from "@/lib/usePriceRefresh";
-import { getAuth, useSessionUser } from "@/lib/session";
+import { MIN_PASSWORD, getAuth, useSessionUser } from "@/lib/session";
 import { isDemo } from "@/lib/demo";
 import { usd, pct, change, toneClass, tickerParts } from "@/lib/format";
 import { AUTH, DEMO, ERROR, KEEP, NOTICE, HERO, STATE } from "@/lib/copy";
@@ -128,12 +128,18 @@ export default function LoginView({
     if (m.includes("for security purposes") || m.includes("request this after")) return ERROR.rateLimit;
     // the email provider (smtp) refused or failed. not the person's fault
     if (m.includes("error sending")) return ERROR.emailSend;
+    if (m.includes("password") && m.includes("longer than")) return ERROR.passwordLong;
     if (m.includes("password") && m.includes("characters")) return ERROR.password;
     return ERROR.auth;
   };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
+    // only for a new account, since an older one can have a shorter password
+    if (isSignUp && password.length < MIN_PASSWORD) {
+      setMessage({ text: ERROR.password, type: "error" });
+      return;
+    }
     setLoading(true);
     setMessage(null);
 
@@ -396,7 +402,7 @@ export default function LoginView({
                 </Field>
 
                 <div>
-                  <Field label={AUTH.password} hint={isSignUp ? "six characters minimum" : undefined}>
+                  <Field label={AUTH.password} hint={isSignUp ? AUTH.passwordHint : undefined}>
                     <input
                       type="password"
                       value={password}
