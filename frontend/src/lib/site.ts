@@ -42,3 +42,9 @@ export function sitePath(address: string | null | undefined): string {
     return "/";
   }
 }
+
+// whether github could have a repo by this name: owners are up to 39 letters, digits and hyphens,
+// repos up to 100 letters, digits, dots, hyphens and underscores
+export function isRepoName(owner: string, repo: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{0,38}$/i.test(owner) && /^(?!\.{1,2}$)[a-z0-9._-]{1,100}$/i.test(repo);
+}

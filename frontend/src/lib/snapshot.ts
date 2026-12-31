@@ -24,6 +24,20 @@ export async function discoverySnapshot(): Promise<ListingsCopy | null> {
   }
 }
 
+let board: { at: number; names: Promise<Set<string>> } | null = null;
+
+async function boardNames(): Promise<Set<string>> {
+  const copy = await discoverySnapshot();
+  return new Set(Object.values(copy?.listings ?? {}).flat().map((row) => row.ticker.toLowerCase()));
+}
+
+// whether a repo is on the main listings. the names are read once a minute and shared by everyone
+// who asks this server in between. nothing is on them when there's no copy of the listings
+export async function isOnBoard(owner: string, repo: string): Promise<boolean> {
+  if (!board || Date.now() - board.at >= FRESH_MS) board = { at: Date.now(), names: boardNames() };
+  return (await board.names).has(`${owner}/${repo}`.toLowerCase());
+}
+
 // whether the ledger offers demo accounts. it says no while supabase doesn't take anonymous
 // sign-ins, and a ledger that can't be asked counts as a no
 export async function demoOffered(): Promise<boolean> {
