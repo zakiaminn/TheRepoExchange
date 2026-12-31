@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     return NextResponse.redirect(`${origin}${failure}`);
   }
 
-  const supabase = await createClient();
+  const supabase = await createClient(origin);
 
   if (tokenHash && type) {
     const { error } = await supabase.auth.verifyOtp({ type, token_hash: tokenHash });
