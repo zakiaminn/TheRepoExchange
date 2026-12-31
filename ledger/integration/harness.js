@@ -354,17 +354,20 @@ async function startLedger({ proxied = false } = {}) {
         return (await request('GET', '/api/discovery')).body;
     }
 
-    // waits until `count` of the ledger's queries are waiting on a lock
+    // waits until `count` of the ledger's queries are waiting on a lock. a busy computer can take
+    // seconds to get there, and after ten the ledger gives up on the first of them
     async function waiting(count) {
-        for (let i = 0; i < 100; i++) {
+        const until = Date.now() + 8000;
+        for (;;) {
             const res = await db.query(
                 `SELECT count(*)::int AS n FROM pg_stat_activity
                  WHERE datname = current_database() AND wait_event_type = 'Lock'`
             );
-            if (res.rows[0].n >= count) return;
+            const { n } = res.rows[0];
+            if (n >= count) return;
+            if (Date.now() > until) throw new Error(`Expected ${count} queries waiting on a lock, and there are ${n}.`);
             await sleep(20);
         }
-        throw new Error(`Expected ${count} queries waiting on a lock.`);
     }
 
     // closes the ledger's connections from the database's side and waits until they're gone.
