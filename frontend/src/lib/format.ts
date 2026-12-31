@@ -19,17 +19,6 @@ export function usd(value: number | string | null | undefined): string {
   return n < 0 ? `${MINUS}${s}` : s;
 }
 
-// $1.27M, for figures that would otherwise blow out a column
-export function usdCompact(value: number | string | null | undefined): string {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return `${MINUS}${MINUS}`;
-  const abs = Math.abs(n);
-  const sign = n < 0 ? MINUS : "";
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
-  if (abs >= 10_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
-  return `${sign}${usdFmt.format(abs)}`;
-}
-
 // 12,431: plain integers with separators
 export function count(value: number | string | null | undefined): string {
   const n = Number(value);
@@ -100,21 +89,6 @@ export function toneClass(value: number | null | undefined): string {
 export function tickerParts(ticker: string): { owner: string; repo: string } {
   const [owner = "", repo = ""] = ticker.split("/");
   return { owner, repo };
-}
-
-// 21 AUG 2026 · 14:32:07 EDT: the reference timestamp
-export function stamp(d: Date): string {
-  const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
-  const p = (n: number) => String(n).padStart(2, "0");
-  // local time on the viewer's machine, not utc, with their short timezone appended
-  let tz = "";
-  try {
-    const parts = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(d);
-    tz = parts.find((x) => x.type === "timeZoneName")?.value ?? "";
-  } catch {
-    tz = "";
-  }
-  return `${p(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()} · ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${tz ? " " + tz : ""}`;
 }
 
 // 30 Dec 2026, 14:05, in local time

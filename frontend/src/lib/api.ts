@@ -22,9 +22,6 @@ export type HoldingRow = {
   current_price?: number | string;
 };
 
-// /api/portfolio/:id
-export type PortfolioResponse = { portfolio?: HoldingRow[] };
-
 // /api/account: the account's totals and holdings, in dollars. the four profits add up to
 // `change`
 export type AccountResponse = {
