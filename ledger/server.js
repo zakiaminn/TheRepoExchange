@@ -1357,6 +1357,24 @@ app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     }
 });
 
+// which names are listed, on the main listings or on someone's own, for the site to check a share
+// image's name against. each is the first 12 hex digits of the sha-256 of the name in lowercase, so
+// it doesn't say which repos people added
+const listedLimiter = limiter(300, "Too many requests from your network in an hour. Try again later.", clientKey, {
+    windowMs: HOUR_MS,
+});
+app.get('/api/listed', listedLimiter, async (req, res) => {
+    try {
+        const result = await pool.query(
+            `SELECT left(encode(sha256(convert_to(lower(ticker), 'UTF8')), 'hex'), 12) AS name
+             FROM repositories ORDER BY name`
+        );
+        res.json(result.rows.map((r) => r.name));
+    } catch (error) {
+        sendError(res, error, 'Listed names query failed');
+    }
+});
+
 // whether someone can open a demo account: supabase has to allow anonymous sign-ins. its answer is
 // kept for a minute. when it can't be asked that's a "no", and it's asked again after 5 seconds
 const DEMO_TTL_MS = 60 * 1000;
