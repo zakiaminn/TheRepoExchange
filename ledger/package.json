@@ -2,7 +2,7 @@
   "name": "ledger",
   "version": "1.0.0",
   "description": "",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
     "test": "node calls.test.js && node limits.test.js && node account.test.js && node demo.test.js && node auth.test.js && node pricing.test.js",
     "test:integration": "node --test integration/*.test.js",
