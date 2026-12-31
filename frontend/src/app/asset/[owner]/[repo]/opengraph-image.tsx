@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 import { OG, OG_SIZE, OG_CONTENT_TYPE, Lockup, Footer, ogFonts } from "@/lib/og";
 import { isRepoName } from "@/lib/site";
-import { isListed } from "@/lib/snapshot";
+import { isOnBoard } from "@/lib/snapshot";
 
 export const alt = "Listing on The Repo Exchange";
 export const size = OG_SIZE;
@@ -14,29 +14,30 @@ const NAME_WIDTH = 1200 - 88 * 2;
 // since the query can be anything
 const drawn = new Map<string, ArrayBuffer>();
 
-// the per-listing share card. a listing's card is kept by vercel until the next deploy, and a repo
-// that isn't listed gets a 404 that nobody keeps, since it can be listed later. when the ledger
-// can't say whether it's listed, the card is drawn and not kept
+// the share card of a repo on the main listings, which vercel keeps until the next deploy. any other
+// repo gets the site's own card. nobody keeps that answer, since the repo can be listed later
 export default async function Image({
   params,
 }: {
   params: Promise<{ owner: string; repo: string }>;
 }) {
   const { owner, repo } = await params;
-  const listed = isRepoName(owner, repo) && (await isListed(owner, repo));
-  if (listed === false) {
+  if (!isRepoName(owner, repo)) {
     return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
+  if (!(await isOnBoard(owner, repo))) {
+    return new Response(null, {
+      status: 307,
+      headers: { Location: "/opengraph-image", "Cache-Control": "no-store" },
+    });
   }
 
   // every spelling of a name shares one card
   const [o, r] = [owner.toLowerCase(), repo.toLowerCase()];
   const png = drawn.get(`${o}/${r}`) ?? (await (await draw(o, r)).arrayBuffer());
-  if (listed) drawn.set(`${o}/${r}`, png);
+  drawn.set(`${o}/${r}`, png);
   return new Response(png, {
-    headers: {
-      "Content-Type": contentType,
-      "Cache-Control": listed ? "public, max-age=0, s-maxage=31536000" : "no-store",
-    },
+    headers: { "Content-Type": contentType, "Cache-Control": "public, max-age=0, s-maxage=31536000" },
   });
 }
 
