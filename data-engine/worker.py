@@ -7,6 +7,7 @@ import logging
 import requests
 import re
 import psycopg2
+from psycopg2.extensions import parse_dsn
 from psycopg2.extras import execute_batch
 from dotenv import load_dotenv
 from datetime import datetime, timedelta, timezone
@@ -26,6 +27,9 @@ load_dotenv()
 
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
 DATABASE_URL = os.getenv("DATABASE_URL")
+# supabase's own root certificates, in the file the ledger uses too
+SUPABASE_CA = Path(__file__).resolve().parent.parent / "ledger" / "supabase-ca.crt"
+LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 # a repo counts as new for 30 days after it's created. after that it moves to "more repos"
 NEW_REPO_DAYS = 30
@@ -340,6 +344,15 @@ def price_of(m, stars_day_ago, stars_week_ago):
                          stars_day_ago, stars_week_ago)
 
 
+def tls_settings(dsn):
+    """has the server prove it's the one in the address, with a certificate from supabase for that
+    name, whatever the address itself says about ssl. a database on this computer doesn't have to."""
+    server = parse_dsn(dsn)
+    if (server.get("host") or server.get("hostaddr")) in LOCAL_HOSTS:
+        return {}
+    return {"sslmode": "verify-full", "sslrootcert": str(SUPABASE_CA)}
+
+
 def get_db_connection():
     """connect to postgres and hand back the connection."""
     if not DATABASE_URL:
@@ -347,7 +360,8 @@ def get_db_connection():
         raise ValueError("DATABASE_URL environment variable is not set.")
     # these end a connection that has gone silent in about a minute, so it can't hang the run
     return psycopg2.connect(DATABASE_URL, connect_timeout=10, tcp_user_timeout=30000,
-                            keepalives_idle=30, keepalives_interval=10, keepalives_count=3)
+                            keepalives_idle=30, keepalives_interval=10, keepalives_count=3,
+                            **tls_settings(DATABASE_URL))
 
 
 class DatabaseUnavailable(Exception):

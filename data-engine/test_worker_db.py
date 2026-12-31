@@ -1,17 +1,22 @@
 """runs whole worker passes against a real postgres and checks what they write when the database
 connection drops partway, when a listing's name passes to another repo, when a batch fails, and
-when an inactive listing's repo comes back, and that thinning older prices can't get in the way. the
-worker connects through a small proxy that can cut it off at a chosen moment. github is stubbed. plain python, exits non-zero on failure.
+when an inactive listing's repo comes back, that thinning older prices can't get in the way, and which
+servers the worker agrees to sign in to. it connects through a small proxy that can cut it off at a
+chosen moment. github is stubbed. plain python, exits non-zero on failure.
 local_postgres.py sets up the database.
 """
 
 import os
 import select
 import socket
+import ssl
+import subprocess
 import sys
+import tempfile
 import threading
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import psycopg2
 from psycopg2.extensions import make_dsn
@@ -75,6 +80,51 @@ class Proxy:
                         if not hide_answer:
                             return
                     (server if sock is client else client).sendall(data)
+
+
+class Pooler:
+    """stands in for supabase's pooler: it agrees to tls with a certificate made for the test, then
+    passes what's inside on to postgres. `startups` counts the clients that went on to say who they are."""
+
+    NAME = "pooler.example.test"
+
+    def __init__(self, address, folder):
+        self.address = address
+        self.startups = 0
+        self.certificate = Path(folder) / "cert.pem"
+        key = Path(folder) / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+                        "-subj", f"/CN={self.NAME}", "-addext", f"subjectAltName=DNS:{self.NAME}",
+                        "-keyout", key, "-out", self.certificate], check=True, capture_output=True)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(self.certificate, key)
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            threading.Thread(target=self.relay, args=(self.listener.accept()[0],), daemon=True).start()
+
+    def relay(self, client):
+        with client, suppress(OSError):
+            client.recv(8)  # the request for tls
+            client.sendall(b"S")
+            with self.context.wrap_socket(client, server_side=True) as inside:
+                hello = inside.recv(65536)
+                if not hello:
+                    return
+                self.startups += 1
+                with socket.create_connection(self.address) as server:
+                    server.sendall(hello)
+                    threading.Thread(target=self.pass_on, args=(server, inside), daemon=True).start()
+                    self.pass_on(inside, server)
+
+    @staticmethod
+    def pass_on(source, target):
+        with suppress(OSError):
+            while data := source.recv(65536):
+                target.sendall(data)
 
 
 def repo(name, node_id, stars=0, days_old=None, **more):
@@ -576,6 +626,40 @@ def test_database_down():
     check("so does one that's down from the start", type(error).__name__, "DatabaseUnavailable")
 
 
+def test_certificate():
+    address, roots = worker.DATABASE_URL, worker.SUPABASE_CA
+
+    def connect(name=Pooler.NAME, trusted=roots, **settings):
+        """what the worker gets from the pooler at `name`: an answer, or the reason it didn't connect."""
+        worker.DATABASE_URL = make_dsn(**{**connection, "host": name, "hostaddr": "127.0.0.1", "port": pooler.port,
+                                          **settings})
+        worker.SUPABASE_CA, pooler.startups = trusted, 0
+        try:
+            with worker.get_db_connection() as conn, conn.cursor() as cursor:
+                cursor.execute("SELECT 'connected'")
+                return cursor.fetchone()[0]
+        except psycopg2.OperationalError as e:
+            reasons = ("certificate verify failed", "does not match host name", "root certificate file")
+            return next((reason for reason in reasons if reason in str(e)), str(e)), pooler.startups
+
+    with tempfile.TemporaryDirectory() as folder:
+        pooler = Pooler((server["hostaddr"], int(server["port"])), folder)
+        refused = ("certificate verify failed", 0)
+        check("a certificate that isn't from supabase is refused before the worker says who it is", connect(), refused)
+        check("and the address can't turn that off",
+              [connect(sslmode=mode) for mode in ("disable", "prefer", "require")], [refused] * 3)
+        check("a trusted one works for the name on it", connect(trusted=pooler.certificate), "connected")
+        check("and no other", connect("other.example.test", pooler.certificate), ("does not match host name", 0))
+        check("without the root certificates nothing connects", connect(trusted=Path(folder) / "none"),
+              ("root certificate file", 0))
+
+    worker.DATABASE_URL, worker.SUPABASE_CA = make_dsn(**connection), roots
+    with worker.get_db_connection() as conn, conn.cursor() as cursor:
+        cursor.execute("SELECT 'connected'")
+        check("a database on this computer works without tls", cursor.fetchone()[0], "connected")
+    worker.DATABASE_URL = address
+
+
 server = local_server()
 proxy = Proxy((server["hostaddr"], int(server["port"])))
 with test_database(server) as (connection, query):
@@ -591,6 +675,7 @@ with test_database(server) as (connection, query):
         test_names()
     worker.GITHUB_TOKEN = "stubbed"
     print("\nboth:")
+    test_certificate()
     test_batches()
     test_failed_batch()
     test_inactive()

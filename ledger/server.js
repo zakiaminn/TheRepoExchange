@@ -91,6 +91,7 @@ const limits = require('./limits');
 const { totals } = require('./account');
 const demo = require('./demo');
 const { tokenChecker } = require('./auth');
+const { connectionTo } = require('./database');
 
 const MAX_USER_LISTINGS = 20;
 
@@ -188,16 +189,13 @@ const demoListingLimiter = limiter(10, "Too many requests to add repositories fr
     skip: (req) => !req.user.is_anonymous,
 });
 
-// the connection pool for postgres. ssl gets turned on for supabase connections since
-// they require it, rejectUnauthorized false because supabase's cert chain doesn't always
-// play nice with node's default ca bundle. the timeouts make a busy pool or a slow query
+// the connection pool for postgres. the timeouts make a busy pool or a slow query
 // fail in seconds instead of hanging the request. query_timeout is the ledger's own clock, for
 // when the connection is dead and the database can't answer at all.
 // up to `min` connections stay open however long they're idle, and any above that close after 30
 // idle seconds. keepalive checks each one after 10 quiet seconds, so a dead one gets closed
 const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
-    ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes('supabase') ? { rejectUnauthorized: false } : false,
+    ...connectionTo(process.env.DATABASE_URL),
     min: 4,
     max: 10,
     connectionTimeoutMillis: 5000,
