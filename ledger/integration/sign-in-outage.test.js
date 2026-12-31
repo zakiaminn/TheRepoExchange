@@ -5,7 +5,7 @@ const assert = require('assert');
 const { test, useLedger } = require('./harness');
 const { afterEach } = require('node:test');
 
-const ledger = useLedger({ patience: 1000 });
+const ledger = useLedger();
 afterEach(() => { ledger.auth.answer = null; });
 
 const WRITES = ['/api/buy', '/api/sell', '/api/calls', '/api/listings', '/api/demo/start', '/api/demo/end'];
@@ -40,7 +40,6 @@ async function assertAll(user, status, body) {
 
 const UNABLE = {
     'the connection drops': (res) => res.destroy(),
-    'supabase never answers': () => {},
     'supabase has an error': supabase(500, 'unexpected_failure'),
     'supabase takes too long inside': supabase(504, 'request_timeout'),
     'supabase gets too many requests': supabase(429, 'over_request_rate_limit'),
@@ -61,6 +60,21 @@ for (const [name, answer] of Object.entries(UNABLE)) {
         await assertAll(user, 503, NOT_CHECKED);
     });
 }
+
+// half of the requests get no answer at all, and the others only the start of one
+test('a write gets a 503 after five seconds when supabase never finishes its answer', { timeout: 20_000 }, async () => {
+    await ledger.addRepo('owner/repo', { price: 10 });
+    const user = await ledger.signUp({ cash: 100 });
+    let asked = 0;
+    ledger.auth.answer = (res) => {
+        asked += 1;
+        if (asked % 2) res.write(`{"id":"${user.id}",`);
+    };
+    const start = Date.now();
+    await assertAll(user, 503, NOT_CHECKED);
+    assert.strictEqual(asked, WRITES.length);
+    assert.ok(Date.now() - start >= 4900, 'a slow answer still has time to arrive');
+});
 
 const REFUSED = {
     'the token is bad': supabase(403, 'bad_jwt'),

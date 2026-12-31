@@ -186,9 +186,8 @@ async function startProxy({ host, port }) {
 }
 
 // starts server.js on a port the system picks, and waits until child.js says which. it runs from this folder and with its own
-// environment, so it never reads ledger/.env. `patience` is how many ms it waits for an answer to
-// its own requests, and without it that's node's five minutes
-async function startServer(databaseUrl, authPort, githubPort, patience) {
+// environment, so it never reads ledger/.env
+async function startServer(databaseUrl, authPort, githubPort) {
     const child = spawn(process.execPath, ['--require', path.join(__dirname, 'child.js'), path.join(__dirname, '..', 'server.js')], {
         cwd: __dirname,
         env: {
@@ -199,7 +198,6 @@ async function startServer(databaseUrl, authPort, githubPort, patience) {
             SUPABASE_ANON_KEY: 'test-anon-key',
             CRON_SECRET,
             GITHUB_STAND_IN: `http://127.0.0.1:${githubPort}`,
-            ...(patience && { PATIENCE: String(patience) }),
         },
         stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
@@ -214,9 +212,8 @@ async function startServer(databaseUrl, authPort, githubPort, patience) {
 }
 
 // starts a database, the two stubs and the ledger, and returns the helpers the tests use. the
-// ledger reaches the database through startProxy() if `proxied` is true, and directly if not.
-// `patience` is for startServer()
-async function startLedger({ proxied = false, patience } = {}) {
+// ledger reaches the database through startProxy() if `proxied` is true, and directly if not
+async function startLedger({ proxied = false } = {}) {
     const database = await createDatabase();
     const { db } = database;
     const settings = { external: { anonymous_users: true }, disable_signup: false };
@@ -246,7 +243,7 @@ async function startLedger({ proxied = false, patience } = {}) {
             proxy = await startProxy(localServer(database.url));
             databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
         }
-        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port, patience);
+        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port);
     } catch (error) {
         await stop();
         throw error;
