@@ -4,6 +4,7 @@ import { AuthPreload } from "@/components/AuthPreload";
 import { DemoProvider } from "@/components/Demo";
 import { demoOffered } from "@/lib/snapshot";
 import { AUTH } from "@/lib/copy";
+import { sitePath } from "@/lib/site";
 
 type Search = { mode?: string; error?: string; next?: string };
 
@@ -20,14 +21,10 @@ export async function generateMetadata({
   return { title, robots: { index: false, follow: true } };
 }
 
-// only same-site paths, so ?next= can't send anyone off the site after they sign in
-function safeNext(next: string | undefined): string {
-  return next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : "/";
-}
-
 // reads the mode off the url on the server so the right form is in the first paint:
 // /login?mode=signup opens an account, ?mode=forgot asks for a reset link. ?error= is
-// set by /auth/callback when a link fails, and ?next= is where sign-in goes afterwards
+// set by /auth/callback when a link fails, and ?next= is the page on this site that sign-in
+// goes to afterwards
 export default async function LoginPage({
   searchParams,
 }: {
@@ -38,7 +35,7 @@ export default async function LoginPage({
   return (
     <DemoProvider offered={offered}>
       <AuthPreload />
-      <LoginView initialMode={initial} error={error ?? null} next={safeNext(next)} />
+      <LoginView initialMode={initial} error={error ?? null} next={sitePath(next)} />
     </DemoProvider>
   );
 }

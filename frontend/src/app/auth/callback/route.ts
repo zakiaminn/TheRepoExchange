@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { EmailOtpType } from '@supabase/supabase-js';
+import { sitePath } from '@/lib/site';
 import { createClient } from '@/utils/supabase/server';
 
 // this is where supabase sends people back to: after google sign-in, and from the
@@ -18,14 +19,8 @@ export async function GET(request: Request) {
   const tokenHash = searchParams.get('token_hash');
   const type = searchParams.get('type') as EmailOtpType | null;
 
-  // "next" is where to send the user after login. defaulting to home if it's missing,
-  // and rejecting anything that isn't a plain relative path so nobody can craft a link
-  // that logs someone in and then redirects them off to some random external site
-  // (open redirect attack basically)
-  let next = searchParams.get('next') ?? '/';
-  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {
-    next = '/';
-  }
+  // "next" is the page on this site to send the user to after login. it's home if it's missing
+  const next = sitePath(searchParams.get('next'));
 
   // a failed link goes back to the form that sends another one with a note, not to a bare
   // sign-in page that says nothing about what happened

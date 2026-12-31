@@ -30,3 +30,15 @@ export const SITE_DESCRIPTION =
 export function abs(path = "/"): string {
   return `${SITE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 }
+
+// the path, query and hash of an address on this site, and "/" for any other address or one that
+// can't be read. it's parsed the way a browser does it, and always comes back with one leading slash
+export function sitePath(address: string | null | undefined): string {
+  try {
+    const url = new URL(address ?? "/", SITE_URL);
+    const path = url.pathname + url.search + url.hash;
+    return url.origin === new URL(SITE_URL).origin && /^\/(?!\/)/.test(path) ? path : "/";
+  } catch {
+    return "/";
+  }
+}
