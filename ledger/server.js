@@ -1,6 +1,9 @@
 require('dotenv').config();
 const crypto = require('crypto');
+const { promisify } = require('util');
+const gzip = promisify(require('zlib').gzip);
 const express = require('express');
+const compression = require('compression');
 const cors = require('cors');
 const { Pool } = require('pg');
 const { createClient, isAuthSessionMissingError } = require('@supabase/supabase-js');
@@ -144,6 +147,8 @@ app.use(cors({
     maxAge: 2 * 60 * 60, // seconds a browser remembers this for. chrome stops at two hours
     optionsSuccessStatus: 200
 }));
+// compresses answers over 1 kb, except the listings, which are compressed when they're read
+app.use(compression());
 app.use(express.json({ limit: '10kb' }));
 
 // log posts with no origin header, could be someone poking around
@@ -1222,11 +1227,14 @@ app.get('/api/listings/mine', authGate, verifyRead, readLimiter, async (req, res
 
 // in-memory cache so the db is asked about the listings at most once every 5 seconds however much
 // traffic there is. concurrent misses share the one query that's already running. it's short
-// because order tickets take their price from here. `json` is `data` as it's sent, and `lines` has
-// each listing's sparkline with the version of its row it was read for
+// because order tickets take their price from here. `json` is `data` as it's sent, with its etag,
+// and `gzipped` is that compressed. `lines` has each listing's sparkline with the version of its
+// row it was read for
 const CACHE_TTL_MS = 5000;
 const MORE_REPOS = 'More repos'; // same name as in data-engine/worker.py
-const discovery = { data: null, json: '', lines: new Map(), at: 0, failed: false, inflight: null };
+const discovery = {
+    data: null, json: '', etag: '', gzipped: null, lines: new Map(), at: 0, failed: false, inflight: null,
+};
 
 async function loadDiscovery() {
     // xmin is the transaction that last wrote the row. a new price, or a move to another formula,
@@ -1278,7 +1286,15 @@ async function loadDiscovery() {
         delete grouped[MORE_REPOS];
         grouped[MORE_REPOS] = more;
     }
-    Object.assign(discovery, { data: grouped, json: JSON.stringify(grouped), lines });
+
+    // prices change once an hour, so most checks find the same board and keep its compressed copy
+    const json = JSON.stringify(grouped);
+    if (json !== discovery.json) {
+        const gzipped = await gzip(json, { level: 9 });
+        const etag = `W/"${crypto.createHash('sha1').update(json).digest('base64')}"`;
+        Object.assign(discovery, { json, etag, gzipped });
+    }
+    Object.assign(discovery, { data: grouped, lines });
     return grouped;
 }
 
@@ -1301,8 +1317,13 @@ function currentDiscovery() {
 const discoveryLimiter = limiter(240, "Too many requests. Wait a moment and try again.");
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=5');
-    // x-cache header is handy for debugging in devtools
-    const sendBoard = (cache) => res.set('X-Cache', cache).type('json').send(discovery.json);
+    // x-cache header is handy for debugging in devtools. a request that already has this board,
+    // going by its etag, gets an empty 304 from express
+    const sendBoard = (cache) => {
+        res.set({ 'X-Cache': cache, ETag: discovery.etag }).type('json').vary('Accept-Encoding');
+        if (req.fresh || !req.acceptsEncodings('gzip')) return res.send(discovery.json);
+        res.set('Content-Encoding', 'gzip').send(discovery.gzipped);
+    };
     if (discoveryIsFresh()) return sendBoard(discovery.failed ? 'STALE' : 'HIT');
 
     try {
