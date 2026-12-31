@@ -79,7 +79,7 @@ test('a demo account can add a few repos and a full one more', async () => {
     }
     const refused = await demo.post('/api/listings', { ticker: `owner/r${MAX_LISTINGS}` });
     assert.strictEqual(refused.status, 400);
-    assert.match(refused.body.error, /up to 3 added repositories/);
+    assert.match(refused.body.error, /until its listings have 3/);
     for (let i = 0; i <= MAX_LISTINGS; i++) {
         assert.strictEqual((await full.post('/api/listings', { ticker: `owner/r${i}` })).status, 200);
     }

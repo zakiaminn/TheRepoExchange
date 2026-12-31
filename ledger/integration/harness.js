@@ -136,16 +136,20 @@ async function startAuth(settings, db) {
 }
 
 // answers for github's api from `repos`, a map of the names that work to the repo each leads to.
-// they have no open prs, and any other name is a 404
+// they have no open prs, and any other name is a 404. `asked` counts the repos it was asked about,
+// and no answer goes out before `ready` resolves
 async function startGitHub(repos) {
-    const server = http.createServer((req, res) => {
+    const github = { asked: 0, ready: null };
+    const server = github.server = http.createServer(async (req, res) => {
         const [, owner, name, pulls] = req.url.match(/^\/repos\/([^/]+)\/([^/?]+)(\/pulls)?/) || [];
+        if (!pulls) github.asked += 1;
+        await github.ready;
         const repo = repos.get(`${owner}/${name}`);
         res.writeHead(repo ? 200 : 404, { 'content-type': 'application/json' });
         res.end(JSON.stringify(repo ? (pulls ? [] : repo) : { message: 'Not Found' }));
     }).listen(0, '127.0.0.1');
     await once(server, 'listening');
-    return server;
+    return github;
 }
 
 // stands between the ledger and postgres. `sent` is everything the ledger has sent, sql included,
@@ -225,7 +229,7 @@ async function startLedger({ proxied = false } = {}) {
             server.child.kill();
             await once(server.child, 'exit');
         }
-        for (const stub of [auth?.server, githubApi].filter(Boolean)) {
+        for (const stub of [auth?.server, githubApi?.server].filter(Boolean)) {
             stub.closeAllConnections();
             stub.close();
         }
@@ -243,7 +247,7 @@ async function startLedger({ proxied = false } = {}) {
             proxy = await startProxy(localServer(database.url));
             databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;
         }
-        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.address().port);
+        server = await startServer(databaseUrl.href, auth.server.address().port, githubApi.server.address().port);
     } catch (error) {
         await stop();
         throw error;
@@ -423,6 +427,27 @@ async function startLedger({ proxied = false } = {}) {
         return responses;
     }
 
+    // sends requests that each look up a repo, and holds github's answers until it has been asked
+    // for all of them. returns the responses in order
+    async function lookUpAtOnce(sends) {
+        const before = githubApi.asked;
+        let answer;
+        githubApi.ready = new Promise((resolve) => { answer = resolve; });
+        const responses = Promise.all(sends.map((send) => send()));
+        try {
+            for (const until = Date.now() + 8000; githubApi.asked - before < sends.length;) {
+                if (Date.now() > until) throw new Error(`GitHub was asked for ${githubApi.asked - before} of ${sends.length} repos.`);
+                await sleep(20);
+            }
+        } finally {
+            answer();
+        }
+        return responses;
+    }
+
+    // how many repos github has been asked about
+    const lookups = () => githubApi.asked;
+
     // empties every table, and github
     const reset = () => {
         github.clear();
@@ -431,7 +456,8 @@ async function startLedger({ proxied = false } = {}) {
 
     return {
         base: server.base, db, auth, proxy, settings, request, signUp, confirmEmail, addRepo, onGitHub, priceRepo,
-        elapse, settle, removeDemos, passTime, discovery, waiting, dropConnections, lockAccount, atOnce, reset, stop,
+        elapse, settle, removeDemos, passTime, discovery, waiting, dropConnections, lockAccount, atOnce, lookUpAtOnce,
+        lookups, reset, stop,
     };
 }
 
