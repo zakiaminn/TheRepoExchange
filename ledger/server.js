@@ -184,9 +184,15 @@ const settleLimiter = limiter(10, "Too many settlement requests.");
 const cleanupLimiter = limiter(10, "Too many clean-up requests.");
 // anyone can open another demo account, so what they add is limited per ip on top. the worker
 // prices every repo that's added, every hour
-const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account isn't limited this way.", clientKey, {
+const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account has its own, higher limit.", clientKey, {
     windowMs: 24 * HOUR_MS,
     skip: (req) => !req.user.is_anonymous,
+});
+// adding a repo that isn't listed takes one or two of the ledger's requests to github, which allows
+// 5,000 an hour for all accounts together. 50 a day is all 20 listings and 30 names that were wrong
+const lookupLimiter = limiter(50, "Too many repositories looked up on GitHub from your account in a day. Try again tomorrow.", userKey, {
+    windowMs: 24 * HOUR_MS,
+    skip: (req) => Boolean(req.listing),
 });
 
 // the connection pool for postgres. the timeouts make a busy pool or a slow query
@@ -1173,7 +1179,7 @@ async function findListing(req, res, next) {
 // adds a repo to the signed-in user's own listings. a repo already on the main listings just
 // gets pointed at, and one nobody has listed yet gets listed. user listings show on that user's
 // board only
-app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter, findListing, async (req, res) => {
+app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter, findListing, lookupLimiter, async (req, res) => {
     const { ticker } = req.body;
     const userId = req.user.id;
 

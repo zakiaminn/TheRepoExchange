@@ -1,4 +1,4 @@
-// how many repos an account can add to its own listings
+// how many repos an account can add to its own listings, and how many it can look up on github
 
 const assert = require('assert');
 const { test, useLedger } = require('./harness');
@@ -7,6 +7,9 @@ const { MAX_LISTINGS } = require('../demo');
 const ledger = useLedger();
 
 const FULL_CAP = 20;
+const LOOKUPS = 50; // a day
+const MINUTE = 60 * 1000;
+const DAY = 24 * 60 * MINUTE;
 
 const names = (count, prefix = 'owner/repo') => Array.from({ length: count }, (_, i) => `${prefix}-${i}`);
 const count = (responses, status) => responses.filter((r) => r.status === status).length;
@@ -138,4 +141,32 @@ test('repos added while a demo account is being removed leave nothing behind', a
     assert.strictEqual(end.status, 200);
     for (const { status, body } of adds) assert.ok([200, 404].includes(status), JSON.stringify(body));
     assert.deepStrictEqual([await listings(demo), await listed()], [[], []]);
+});
+
+test('an account can look up a set number of repos on github a day, found or not', async () => {
+    const [user, other] = [await ledger.signUp(), await ledger.signUp()];
+    const [found, late] = newRepos(['owner/found', 'owner/late']);
+    const [known] = await addedRepos(['owner/known']);
+    const before = ledger.lookups();
+
+    // there's also a limit a minute, which adding a repo shares with orders
+    assert.strictEqual((await add(user, found)).status, 200);
+    const missing = names(LOOKUPS - 1, 'owner/missing');
+    for (const part of [missing.slice(0, 25), missing.slice(25)]) {
+        await ledger.passTime(MINUTE);
+        assert.strictEqual(count(await Promise.all(part.map((ticker) => add(user, ticker))), 404), part.length);
+    }
+    await ledger.passTime(MINUTE);
+    const refused = await add(user, late);
+    assert.deepStrictEqual([refused.status, refused.body.error],
+        [429, 'Too many repositories looked up on GitHub from your account in a day. Try again tomorrow.']);
+    assert.strictEqual(ledger.lookups() - before, LOOKUPS);
+
+    // repos that are already listed don't need one, and other accounts have their own
+    assert.strictEqual((await add(user, known)).status, 200);
+    assert.strictEqual((await add(user, found)).status, 200);
+    assert.strictEqual((await add(other, late)).status, 200);
+
+    await ledger.passTime(DAY);
+    assert.strictEqual((await add(user, 'owner/missing')).status, 404);
 });
