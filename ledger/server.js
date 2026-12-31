@@ -133,7 +133,7 @@ const allowedOrigins = process.env.CLIENT_ORIGIN
 ? process.env.CLIENT_ORIGIN.split(',').map(o => o.trim().replace(/\/$/, ''))
   : ['http://localhost:3000'];
 
-app.use(cors({
+const siteOnly = {
     origin: function (origin, callback) {
         if (!origin) return callback(null, true); // no origin header = probably a server-to-server request or curl, let it through
 
@@ -148,7 +148,10 @@ app.use(cors({
     credentials: true,
     maxAge: 2 * 60 * 60, // seconds a browser remembers this for. chrome stops at two hours
     optionsSuccessStatus: 200
-}));
+};
+// any site can read the listings, so a cache can give everyone the same copy
+const anySite = { origin: '*', methods: ['GET'] };
+app.use(cors((req, callback) => callback(null, req.path === '/api/discovery' ? anySite : siteOnly)));
 // compresses answers over 1 kb, except the listings, which are compressed when they're read
 app.use(compression());
 app.use(express.json({ limit: '10kb' }));
@@ -1325,11 +1328,12 @@ const discoveryLimiter = limiter(300, "Too many requests from your network in an
     windowMs: HOUR_MS,
 });
 app.get('/api/discovery', discoveryLimiter, async (req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=5');
+    // a browser keeps the listings for 5 seconds and a shared cache for 30. an error isn't kept.
     // x-cache header is handy for debugging in devtools. a request that already has this board,
     // going by its etag, gets an empty 304 from express
     const sendBoard = (cache) => {
-        res.set({ 'X-Cache': cache, ETag: discovery.etag }).type('json').vary('Accept-Encoding');
+        res.set({ 'Cache-Control': 'public, max-age=5, s-maxage=30', 'X-Cache': cache, ETag: discovery.etag });
+        res.type('json').vary('Accept-Encoding');
         if (req.fresh || !req.acceptsEncodings('gzip')) return res.send(discovery.json);
         res.set('Content-Encoding', 'gzip').send(discovery.gzipped);
     };
