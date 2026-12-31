@@ -15,7 +15,7 @@
   // GITHUB_TOKEN is a secret, set with wrangler secret put
   "vars": {
     "REPO": "zakiaminn/TheRepoExchange",
-    "LEDGER_URL": "https://trx-ledger.onrender.com"
+    "LEDGER_URL": "https://trx-ledger-virginia.onrender.com"
   },
 
   "observability": { "enabled": true }

@@ -1,9 +1,9 @@
 services:
   - type: web
-    name: trx-ledger
+    name: trx-ledger-virginia
     env: node
     plan: free
-    region: oregon
+    region: virginia
     rootDir: ledger
     buildCommand: npm ci
     startCommand: npm start
