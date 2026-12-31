@@ -128,6 +128,7 @@ export default function LoginView({
     if (m.includes("for security purposes") || m.includes("request this after")) return ERROR.rateLimit;
     // the email provider (smtp) refused or failed. not the person's fault
     if (m.includes("error sending")) return ERROR.emailSend;
+    if (m.includes("password") && m.includes("longer than")) return ERROR.passwordLong;
     if (m.includes("password") && m.includes("characters")) return ERROR.password;
     return ERROR.auth;
   };

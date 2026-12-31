@@ -59,10 +59,10 @@ export default function ResetPage() {
       }, 1300);
     } catch (err) {
       const raw = (err instanceof Error ? err.message : "").toLowerCase();
-      setMessage({
-        text: raw.includes("password") && raw.includes("characters") ? ERROR.password : ERROR.unexpected,
-        type: "error",
-      });
+      const text =
+        raw.includes("longer than") ? ERROR.passwordLong :
+        raw.includes("password") && raw.includes("characters") ? ERROR.password : ERROR.unexpected;
+      setMessage({ text, type: "error" });
     } finally {
       setLoading(false);
     }
