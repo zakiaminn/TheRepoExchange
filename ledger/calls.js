@@ -7,6 +7,7 @@ const MIN_STAKE = 1.0;
 const MAX_STAKE = 10000.0;                          // per call
 const MAX_OPEN_STAKE = 10000.0;                     // across all of a user's open calls
 const MIN_CALL_STARS = 1000;                        // calls only on established repos
+const MAX_TARGET_STARS = Number.MAX_SAFE_INTEGER;   // above this, a number isn't exact any more
 const MIN_HORIZON_MS = 24 * 60 * 60 * 1000;         // deadline at least 1 day out
 const MAX_HORIZON_MS = 365 * 24 * 60 * 60 * 1000;   // and at most 1 year out
 const MAX_READING_AGE_MS = 2 * 60 * 60 * 1000;      // the star count has to be this fresh
@@ -23,6 +24,8 @@ const FULL_SHARE_DAYS = 45;                         // rising to all of it at th
 const round2 = (n) => Math.round(Number(n) * 100) / 100;
 const fmt = (n) => Number(n).toLocaleString('en-US');
 const money = (n) => `$${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+// a number someone sent, as a number or as text. a list or an object gives NaN
+const readNumber = (value) => (typeof value === 'object' ? NaN : Number(value));
 
 // stars gained per day, from a repo's star readings ({ at: ms, stars }, oldest first). takes the
 // fastest of the pace across the whole window, the last day's, and 60% of the last six hours',
@@ -74,13 +77,16 @@ function eligibility({ source, isActive, currentStars, pricedAtMs, velocityPerDa
 // validates a call-open request. `openStake` is what the user already has in open calls.
 // returns { ok: true, stake, targetStars, minTarget } or { ok: false, error }
 function validateOpen({ stake, targetStars, currentStars, velocityPerDay = 0, deadlineMs, openStake = 0, now = Date.now() }) {
-    const s = Number(stake);
+    const s = readNumber(stake);
     if (!Number.isFinite(s) || s < MIN_STAKE || s > MAX_STAKE) {
         return { ok: false, error: `Stake must be between ${money(MIN_STAKE)} and ${money(MAX_STAKE)}.` };
     }
-    const t = Number(targetStars);
+    const t = readNumber(targetStars);
     if (!Number.isInteger(t) || t <= 0) {
         return { ok: false, error: "Target stars must be a positive whole number." };
+    }
+    if (t > MAX_TARGET_STARS) {
+        return { ok: false, error: `Target can be at most ${fmt(MAX_TARGET_STARS)} stars.` };
     }
     const c = Number(currentStars);
     if (!Number.isFinite(c) || c < 0) {
@@ -142,6 +148,6 @@ function voidRefund({ stake }) {
 
 module.exports = {
     starVelocity, minTarget, eligibility, validateOpen, resolveStars, settle, voidRefund,
-    MIN_STAKE, MAX_STAKE, MAX_OPEN_STAKE, MIN_CALL_STARS, MIN_HORIZON_MS, MAX_HORIZON_MS,
+    MIN_STAKE, MAX_STAKE, MAX_OPEN_STAKE, MIN_CALL_STARS, MAX_TARGET_STARS, MIN_HORIZON_MS, MAX_HORIZON_MS,
     MAX_READING_AGE_MS, MIN_HISTORY_MS, SETTLE_GRACE_HOURS, PAYOUT_MULTIPLIER,
 };

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const {
     starVelocity, minTarget, eligibility, validateOpen, resolveStars, settle, voidRefund,
-    PAYOUT_MULTIPLIER, SETTLE_GRACE_HOURS,
+    PAYOUT_MULTIPLIER, SETTLE_GRACE_HOURS, MAX_TARGET_STARS,
 } = require('./calls');
 
 const NOW = Date.parse('2026-09-10T00:00:00Z');
@@ -121,6 +121,19 @@ check('rounds the stake to the cent', () => {
 check('rejects a non-integer or non-positive target', () => {
     assert.strictEqual(validateOpen({ ...base, targetStars: 80000.5 }).ok, false);
     assert.strictEqual(validateOpen({ ...base, targetStars: 0 }).ok, false);
+});
+check('rejects a target too large to be exact, and names the highest one', () => {
+    assert.strictEqual(validateOpen({ ...base, targetStars: MAX_TARGET_STARS }).ok, true);
+    for (const targetStars of [MAX_TARGET_STARS + 1, 9.3e18, 1e300, '1e300']) {
+        assert.deepStrictEqual(validateOpen({ ...base, targetStars }),
+            { ok: false, error: 'Target can be at most 9,007,199,254,740,991 stars.' });
+    }
+});
+check('rejects a target or a stake that is a list or an object', () => {
+    for (const value of [null, [80000], {}, { toString: 1, valueOf: 1 }]) {
+        assert.strictEqual(validateOpen({ ...base, targetStars: value }).ok, false);
+        assert.strictEqual(validateOpen({ ...base, stake: value, targetStars: 80000 }).ok, false);
+    }
 });
 check('rejects a stake out of range', () => {
     assert.strictEqual(validateOpen({ ...base, stake: 0.5, targetStars: 80000 }).ok, false);
