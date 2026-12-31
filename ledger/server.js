@@ -674,7 +674,7 @@ app.post('/api/calls', authGate, verifyAuth, tradeLimiter, async (req, res) => {
     if (!isValidTicker(ticker)) {
         return res.status(400).json({ error: "Invalid ticker format. Expected 'owner/repo'." });
     }
-    const deadlineMs = Date.parse(deadline);
+    const deadlineMs = typeof deadline === 'string' ? Date.parse(deadline) : NaN;
     if (Number.isNaN(deadlineMs)) {
         return res.status(400).json({ error: "Invalid deadline." });
     }
@@ -1478,13 +1478,17 @@ app.post('/api/demo/cleanup', cleanupLimiter, async (req, res) => {
     }
 });
 
-// unknown routes and malformed bodies get json errors instead of express's html pages
+// unknown routes and requests that can't be read get json errors instead of express's html pages.
+// express puts a 4xx on an address or a body it can't decode
 app.use((req, res) => {
     res.status(404).json({ error: "Not found." });
 });
 app.use((error, req, res, next) => {
     if (error.type === 'entity.parse.failed') return res.status(400).json({ error: "Malformed JSON." });
     if (error.type === 'entity.too.large') return res.status(413).json({ error: "Request body too large." });
+    if (error.status >= 400 && error.status < 500) {
+        return res.status(error.status).json({ error: "The request couldn't be read." });
+    }
     sendError(res, error, 'Unhandled');
 });
 
