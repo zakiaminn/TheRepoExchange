@@ -184,9 +184,15 @@ const settleLimiter = limiter(10, "Too many settlement requests.");
 const cleanupLimiter = limiter(10, "Too many clean-up requests.");
 // anyone can open another demo account, so what they add is limited per ip on top. the worker
 // prices every repo that's added, every hour
-const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account isn't limited this way.", clientKey, {
+const demoListingLimiter = limiter(10, "Too many requests to add repositories from demo accounts on your network today. A full account has its own, higher limit.", clientKey, {
     windowMs: 24 * HOUR_MS,
     skip: (req) => !req.user.is_anonymous,
+});
+// adding a repo that isn't listed takes one or two of the ledger's requests to github, which allows
+// 5,000 an hour for all accounts together. 50 a day is all 20 listings and 30 names that were wrong
+const lookupLimiter = limiter(50, "Too many repositories looked up on GitHub from your account in a day. Try again tomorrow.", userKey, {
+    windowMs: 24 * HOUR_MS,
+    skip: (req) => Boolean(req.listing),
 });
 
 // the connection pool for postgres. the timeouts make a busy pool or a slow query
@@ -1093,94 +1099,123 @@ async function fetchRepoMetrics(ticker) {
     };
 }
 
-// adds a repo to the signed-in user's own listings. a repo already on the main listings just
-// gets pointed at. a repo nobody has listed yet gets priced from github's numbers and seeded
-// with one history point. user listings show on that user's board only
-app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter, async (req, res) => {
-    const { ticker } = req.body || {};
-    const userId = req.user.id;
-    const isDemo = req.user.is_anonymous === true;
+// lists a repo nobody has listed yet, inside the caller's transaction, with a price from github's
+// numbers and one history point
+async function listRepo(client, m) {
+    // there are no readings yet, so both past counts come from the repo's average since it was
+    // created
+    const pricedAt = new Date();
+    const [starsDayAgo, starsWeekAgo] = [1, 7].map((days) => pastStars({
+        days, now: { at: pricedAt.getTime(), stars: m.stars },
+        created: m.createdAt && Date.parse(m.createdAt),
+    }));
+    const price = computePrice({
+        stars: m.stars, forks: m.forks, watchers: m.watchers,
+        openIssues: m.openIssues, openPrs: m.openPrs, starsDayAgo, starsWeekAgo,
+    });
+    const inserted = await client.query(
+        `INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
+                                   raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
+                                   stars_day_ago, stars_week_ago, pushed_at, repo_created_at,
+                                   priced_at, is_active, source, pricing_version,
+                                   github_node_id, github_name)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, 'user', $15, $16, $1)
+         ON CONFLICT (ticker) DO NOTHING`,
+        [m.ticker, price, m.description, m.category, m.stars, m.forks, m.watchers,
+         m.openIssues, m.openPrs, starsDayAgo, starsWeekAgo, m.pushedAt, m.createdAt,
+         pricedAt, PRICING_VERSION, m.nodeId]
+    );
+    if (inserted.rowCount === 1) {
+        await client.query(
+            `INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [m.ticker, price, m.stars, PRICING_VERSION, pricedAt]
+        );
+    }
+}
 
+// whether a repo is on an account's own listings already. if it isn't, there has to be room for it.
+// ones the account bought are in its listings too, so they count, but buying never checks for room
+async function isOnListings(db, user, ticker) {
+    const mine = await db.query(
+        `SELECT count(*)::int AS n, bool_or(lower(ticker) = lower($2)) AS has
+         FROM user_listings WHERE user_id = $1`,
+        [user.id, ticker]
+    );
+    const { n, has } = mine.rows[0];
+    if (has) return true;
+    if (user.is_anonymous === true && n >= demo.MAX_LISTINGS) {
+        throw new TradeError(`A demo account can add repositories until its listings have ${demo.MAX_LISTINGS}, counting ones it bought.`);
+    }
+    if (n >= MAX_USER_LISTINGS) {
+        throw new TradeError(`You can add repositories until your listings have ${MAX_USER_LISTINGS}, counting ones you bought.`);
+    }
+    return false;
+}
+
+// the first half of adding a repo, before anything is asked of github. answers if the repo is on
+// the main listings or the account's own, or if there's no room for it. if someone else added it,
+// the listing goes on req
+async function findListing(req, res, next) {
+    const { ticker } = req.body || {};
     if (!isValidTicker(ticker)) {
         return res.status(400).json({ error: "Invalid ticker format. Expected 'owner/repo'." });
     }
-
     try {
-        let repo = await findRepo(pool, ticker, 'ticker, source');
+        const repo = await findRepo(pool, ticker, 'ticker, source');
         if (repo && repo.source === 'worker') {
             return res.json({ ticker: repo.ticker, listedOn: 'main' });
         }
-
-        const mine = await pool.query(
-            `SELECT count(*)::int AS n,
-                    bool_or(lower(ticker) = lower($2)) AS has
-             FROM user_listings WHERE user_id = $1`,
-            [userId, repo ? repo.ticker : ticker]
-        );
-        if (mine.rows[0].has) {
+        if (await isOnListings(pool, req.user, repo ? repo.ticker : ticker)) {
             return res.json({ ticker: repo.ticker, listedOn: 'yours' });
         }
-        if (isDemo && mine.rows[0].n >= demo.MAX_LISTINGS) {
-            throw new TradeError(`A demo account can have up to ${demo.MAX_LISTINGS} added repositories in its listings.`);
-        }
-        if (mine.rows[0].n >= MAX_USER_LISTINGS) {
-            throw new TradeError(`You can add up to ${MAX_USER_LISTINGS} repositories to your listings.`);
-        }
+        req.listing = repo;
+        next();
+    } catch (error) {
+        sendError(res, error, 'Add listing failed');
+    }
+}
 
+// adds a repo to the signed-in user's own listings. a repo already on the main listings just
+// gets pointed at, and one nobody has listed yet gets listed. user listings show on that user's
+// board only
+app.post('/api/listings', authGate, verifyAuth, tradeLimiter, demoListingLimiter, findListing, lookupLimiter, async (req, res) => {
+    const { ticker } = req.body;
+    const userId = req.user.id;
+
+    try {
+        let repo = req.listing;
+        let metrics = null; // github's numbers, for a repo that isn't listed yet
         if (!repo) {
-            const m = await fetchRepoMetrics(ticker);
+            metrics = await fetchRepoMetrics(ticker);
             // what was typed can be a rename or a different casing of a repo that's listed
-            const sameName = await findRepo(pool, m.ticker, 'ticker, source, github_node_id');
+            const sameName = await findRepo(pool, metrics.ticker, 'ticker, source, github_node_id');
             // a listing belongs to the repo it started with, even if another one has the name now
-            if (sameName && sameName.github_node_id && sameName.github_node_id !== m.nodeId) {
+            if (sameName && sameName.github_node_id && sameName.github_node_id !== metrics.nodeId) {
                 throw new TradeError(`${sameName.ticker} is already listed for a different repository that had the name first.`, 409);
             }
-            repo = sameName || await findRepoByNodeId(pool, m.nodeId);
+            repo = sameName || await findRepoByNodeId(pool, metrics.nodeId);
             if (repo && repo.source === 'worker') {
                 return res.json({ ticker: repo.ticker, listedOn: 'main' });
             }
-            if (!repo) {
-                // there are no readings yet, so both past counts come from the repo's average since
-                // it was created
-                const pricedAt = new Date();
-                const [starsDayAgo, starsWeekAgo] = [1, 7].map((days) => pastStars({
-                    days, now: { at: pricedAt.getTime(), stars: m.stars },
-                    created: m.createdAt && Date.parse(m.createdAt),
-                }));
-                const price = computePrice({
-                    stars: m.stars, forks: m.forks, watchers: m.watchers,
-                    openIssues: m.openIssues, openPrs: m.openPrs, starsDayAgo, starsWeekAgo,
-                });
-                await runInTransaction(async (client) => {
-                    const inserted = await client.query(
-                        `INSERT INTO repositories (ticker, current_price, description, category, raw_stars,
-                                                   raw_forks, raw_watchers, raw_open_issues, raw_open_prs,
-                                                   stars_day_ago, stars_week_ago, pushed_at, repo_created_at,
-                                                   priced_at, is_active, source, pricing_version,
-                                                   github_node_id, github_name)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, TRUE, 'user', $15, $16, $1)
-                         ON CONFLICT (ticker) DO NOTHING`,
-                        [m.ticker, price, m.description, m.category, m.stars, m.forks, m.watchers,
-                         m.openIssues, m.openPrs, starsDayAgo, starsWeekAgo, m.pushedAt, m.createdAt,
-                         pricedAt, PRICING_VERSION, m.nodeId]
-                    );
-                    if (inserted.rowCount === 1) {
-                        await client.query(
-                            `INSERT INTO price_history (ticker, price, stars, pricing_version, created_at)
-                             VALUES ($1, $2, $3, $4, $5)`,
-                            [m.ticker, price, m.stars, PRICING_VERSION, pricedAt]
-                        );
-                    }
-                });
-                repo = { ticker: m.ticker, source: 'user' };
-            }
         }
+        const listing = repo ? repo.ticker : metrics.ticker;
 
-        await pool.query(
-            'INSERT INTO user_listings (user_id, ticker) VALUES ($1, $2) ON CONFLICT DO NOTHING',
-            [userId, repo.ticker]
-        );
-        res.json({ ticker: repo.ticker, listedOn: 'yours' });
+        // the account is locked before the count, so repos added at the same moment count each
+        // other. a trade has already locked its listing when it gets to the account, but in a way
+        // that nothing here waits for
+        await runInTransaction(async (client) => {
+            const account = await client.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [userId]);
+            if (account.rows.length === 0) throw new TradeError("Account not found.", 404);
+            if (await isOnListings(client, req.user, listing)) return;
+
+            if (!repo) await listRepo(client, metrics);
+            await client.query(
+                'INSERT INTO user_listings (user_id, ticker) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+                [userId, listing]
+            );
+        });
+        res.json({ ticker: listing, listedOn: 'yours' });
     } catch (error) {
         sendError(res, error, 'Add listing failed');
     }
