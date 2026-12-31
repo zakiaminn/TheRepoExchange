@@ -132,6 +132,8 @@ When the formula changes, older prices on the chart are scaled by that listing's
 
 There are no prices from 27 September to 10 November 2026, because [the hourly job wasn't running](#running-on-the-hour). Nothing before 27 August is shown either, because a second copy of the worker was writing prices from a different formula at the same time and the two can't be told apart. A few small repos whose old prices swung with every batch of PRs start later than the rest.
 
+Prices stay hourly for 90 days. After that, only the last one of each day is kept, which is the one the chart draws. The worker deletes the others at the end of a pass, for a 24th of the listings at a time. Hourly prices that something still needs stay longer, like the star counts an open call will be judged on. [The test](ledger/integration/thinning.test.js) checks that charts, the board and calls come out the same.
+
 #### Running on the hour
 
 GitHub Actions can run a workflow on a schedule, but it delays those runs when it's busy. In late September, with the pricing job set to run every hour, the median gap between runs was four hours. Calls need a star count under two hours old, so gaps like that keep them closed.
