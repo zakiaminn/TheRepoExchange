@@ -1,5 +1,40 @@
 import type { NextConfig } from "next";
 
+// what a page may load, and which addresses it may talk to: the site itself, the ledger,
+// supabase, google's sign-in button and cloudflare's bot check
+function contentSecurityPolicy(): string {
+  const ledger = new URL(process.env.NEXT_PUBLIC_API_URL!).origin;
+  const supabase = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL!).origin;
+  const google = "https://accounts.google.com/gsi/";
+  const cloudflare = "https://challenges.cloudflare.com";
+
+  const allowed = {
+    "default-src": ["'self'"],
+    // next puts each page's data in inline scripts, which are different on every page. react only
+    // uses eval in development
+    "script-src": [
+      "'self'",
+      "'unsafe-inline'",
+      google,
+      cloudflare,
+      ...(process.env.NODE_ENV === "development" ? ["'unsafe-eval'"] : []),
+    ],
+    // scripts written into an element's attributes, like onclick="". the site has none
+    "script-src-attr": ["'none'"],
+    "style-src": ["'self'", "'unsafe-inline'", google],
+    "img-src": ["'self'", "data:"],
+    "connect-src": ["'self'", ledger, supabase, google],
+    "frame-src": [google, cloudflare],
+    "object-src": ["'none'"],
+    "base-uri": ["'self'"],
+    "form-action": ["'self'"],
+    "frame-ancestors": ["'none'"],
+  };
+  return Object.entries(allowed)
+    .map(([kind, sources]) => `${kind} ${sources.join(" ")}`)
+    .join("; ");
+}
+
 // mostly just security headers here, next.js doesn't set these by default and there's
 // no backend framework (like express) in front of the frontend to add them for us
 const nextConfig: NextConfig = {
@@ -48,6 +83,12 @@ const nextConfig: NextConfig = {
             // leaving the door open
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
+          },
+          {
+            // report-only: the browser lists what the policy would block in its console, and
+            // blocks nothing
+            key: "Content-Security-Policy-Report-Only",
+            value: contentSecurityPolicy(),
           },
         ],
       },
