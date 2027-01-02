@@ -23,6 +23,7 @@ const LOCAL_HOSTS = ['localhost', '127.0.0.1', '::1'];
 const MIGRATIONS = path.join(__dirname, '..', '..', 'migrations');
 const CRON_SECRET = 'test-cron-secret';
 const POOL_SIZE = 10; // the ledger's own limit on open connections
+const LOGIN = process.env.TEST_LEDGER_LOGIN || 'trx_ledger'; // who the ledger signs in as
 const TEST_APP = 'trx-tests'; // the name on the tests' own connections, so they can be told from the ledger's
 
 // where pg would really connect for a url, after any host in the query string or environment.
@@ -58,6 +59,19 @@ async function createDatabase(url = process.env.TEST_DATABASE_URL || DEFAULT_URL
     return {
         db,
         url: `postgres://${auth}@${host}:${server.port}/${database}`,
+        // the url for the ledger's own login, once the migrations have made it. it gets the server's
+        // password. logins belong to the whole server, so test files take turns
+        async ledgerUrl() {
+            if (server.password && LOGIN !== server.user) {
+                await asAdmin(async (client) => {
+                    await client.query('SELECT pg_advisory_lock(1)');
+                    await client.query(`ALTER ROLE ${LOGIN} PASSWORD ${client.escapeLiteral(server.password)}`);
+                });
+            }
+            const url = new URL(this.url);
+            url.username = LOGIN;
+            return url;
+        },
         // the pool's connections are still closing when end() returns, so this waits for them
         async drop() {
             await db.end();
@@ -242,7 +256,7 @@ async function startLedger({ proxied = false } = {}) {
         await migrate(db);
         auth = await startAuth(settings, db);
         githubApi = await startGitHub(github);
-        const databaseUrl = new URL(database.url);
+        const databaseUrl = await database.ledgerUrl();
         if (proxied) {
             proxy = await startProxy(localServer(database.url));
             databaseUrl.host = `127.0.0.1:${proxy.server.address().port}`;

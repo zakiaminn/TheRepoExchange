@@ -847,7 +847,7 @@ BEGIN
                 UPDATE calls SET status = result.status, payout = result.payout, resolved_at = now(), resolved_stars = result.stars
                 WHERE id = result.id AND status = 'open';
                 IF FOUND AND result.payout > 0 THEN
-                    PERFORM 1 FROM auth.users WHERE id = result.user_id FOR KEY SHARE NOWAIT;
+                    PERFORM private.hold_account(result.user_id);
                     PERFORM 1 FROM users WHERE id = result.user_id FOR NO KEY UPDATE NOWAIT;
                     UPDATE users SET cash_balance = cash_balance + result.payout WHERE id = result.user_id;
                 END IF;

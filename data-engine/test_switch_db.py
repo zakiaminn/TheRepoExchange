@@ -15,7 +15,7 @@ from decimal import Decimal
 import psycopg2
 from psycopg2.extensions import make_dsn
 
-from local_postgres import ROOT, local_server, test_database
+from local_postgres import ROOT, local_server, test_database, worker_login
 
 # set before the import, so the worker can't pick up a database or a token from .env. without a
 # token it reads repos one at a time, which is the part of github that's stubbed here
@@ -302,7 +302,7 @@ def test_ledger_replay():
 server = local_server()
 
 with test_database(server) as (connection, query):
-    worker.DATABASE_URL = make_dsn(**connection)
+    worker.DATABASE_URL = make_dsn(**worker_login(server, connection))
     worker.logger.setLevel("ERROR")
     test_switch()
     test_passes()

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import psycopg2
+from psycopg2 import sql
 from psycopg2.extensions import parse_dsn
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +26,19 @@ def local_server():
     return {**server, "hostaddr": "::1" if host == "::1" else "127.0.0.1", "port": server.get("port", "5432")}
 
 
+def worker_login(server, connection):
+    """the connection settings for the worker's own login. it gets the server's password. logins
+    belong to the whole server, so test files take turns."""
+    login = os.getenv("TEST_WORKER_LOGIN") or "trx_worker"
+    if server.get("password") and login != server["user"]:
+        root = psycopg2.connect(**{**server, "dbname": "postgres"})
+        with root, root.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(1)")
+            cursor.execute(sql.SQL("ALTER ROLE {} PASSWORD %s").format(sql.Identifier(login)), (server["password"],))
+        root.close()
+    return {**connection, "user": login}
+
+
 @contextmanager
 def test_database(server):
     """creates the database and gives its connection settings and a query() that commits."""
@@ -37,9 +51,9 @@ def test_database(server):
         admin = psycopg2.connect(**{**server, "dbname": database})
         admin.autocommit = True
 
-        def query(sql, params=None):
+        def query(statement, params=None):
             with admin.cursor() as cursor:
-                cursor.execute(sql, params)
+                cursor.execute(statement, params)
                 return cursor.fetchall() if cursor.description else None
 
         for file in [ROOT / "ledger/integration/supabase.sql", *sorted((ROOT / "migrations").glob("*.sql"))]:
