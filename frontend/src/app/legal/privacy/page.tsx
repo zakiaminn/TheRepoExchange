@@ -88,7 +88,8 @@ export default function Privacy() {
           items={[
             "our authentication and database provider (Supabase), which stores your account and activity data;",
             "our hosting and delivery provider (Vercel), which serves the application and generates security logs;",
-            "our bot-check provider (Cloudflare), which receives technical data about your browser and connection when you sign in, open an account or a demo account, or reset a password.",
+            "our server provider (Render), which runs the server that reads and writes your account and activity data;",
+            "our network and bot-check provider (Cloudflare), which carries everything your browser sends to that server and gets back from it, and runs the bot check when you sign in, open an account or a demo account, or reset a password. In both cases it receives technical data about your browser and connection.",
           ]}
         />
         <p>

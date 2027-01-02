@@ -39,7 +39,7 @@ If you're here for the engineering, start with these:
 ## Stack
 
 - **Frontend:** Next.js and Tailwind, on Vercel
-- **Ledger:** Node and Express, on Render. Every database read and write from the browser goes through it.
+- **Ledger:** Node and Express, on Render behind Cloudflare. Every database read and write from the browser goes through it.
 - **Worker:** Python, run on GitHub Actions. It finds the repos and prices them.
 - **Scheduler:** a Cloudflare Worker that starts the hourly jobs
 - **Database and auth:** Postgres and Supabase Auth, with Resend for email
@@ -158,7 +158,7 @@ The database connection can drop too. On 16 December one dropped connection ende
 
 #### Polling
 
-Prices change once an hour, so the listings page asks for them every five minutes, and not at all while its tab is hidden. It used to ask every five seconds. Opening an order ticket asks too, so the ticket has the current price even if the page was behind. The ledger caches the response, so Postgres sees at most one listings query every five seconds, however many tabs are open.
+Prices change once an hour, so the listings page asks for them every five minutes, and not at all while its tab is hidden. It used to ask every five seconds. Opening an order ticket asks too, so the ticket's price is less than a minute behind, even if the page's was older. The ledger caches the response for five seconds and Cloudflare for 30, so Postgres sees at most one listings query every five seconds, however many tabs are open.
 
 #### Accounts and demo accounts
 
@@ -298,7 +298,7 @@ Three more parts of sign-in need setting up in Supabase:
 #### Hosting
 
 - **Frontend:** a Vercel project with `frontend` as its root and the variables above.
-- **Ledger:** a Render service from [render.yaml](render.yaml), which lists its variables.
+- **Ledger:** a Render service from [render.yaml](render.yaml), which lists its variables. The live one is reached through Cloudflare, which caches `/api/discovery`.
 - **Jobs:** the pricing and settlement workflows read the repository secrets `DATABASE_URL`, `GH_TOKEN_TRX` (the worker's GitHub token) and `CRON_SECRET`. The ledger's address is written in the settlement and watchdog workflows.
 - **Scheduler:** run `npx wrangler deploy` in `scheduler/`, then `npx wrangler secret put GITHUB_TOKEN` with a token that can start workflows (Actions: read and write). `REPO` and `LEDGER_URL` are in [scheduler/wrangler.jsonc](scheduler/wrangler.jsonc).
 
